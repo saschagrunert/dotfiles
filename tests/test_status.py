@@ -1,6 +1,5 @@
 """Behavioral checks for status scripts, without desktop services or network access."""
 
-import base64
 import json
 import os
 import re
@@ -11,9 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,7 +35,6 @@ class StatusTests(unittest.TestCase):
             "XDG_RUNTIME_DIR": str(self.runtime),
             "XDG_CACHE_HOME": str(self.cache),
             "CLAUDE_CONFIG_DIR": str(self.credentials),
-            "CODEX_HOME": str(self.root / "codex"),
             "XDG_STATE_HOME": str(self.root / "state"),
             "HWMON_ROOT": str(self.hwmon),
             "RAPL_ROOT": str(self.root / "rapl"),
@@ -53,8 +49,6 @@ class StatusTests(unittest.TestCase):
         self.command("nm-online", "exit 2")
         self.command("nix", "exit 1")
         self.command("curl", "exit 1")
-        # Codex sessions running on this machine must not show up.
-        self.command("pgrep", "exit 1")
 
     def command(self, name, body):
         path = self.bin / name
@@ -337,178 +331,6 @@ emit""",
         self.assertIn("25%", again["text"])
         self.assertNotIn("request failed", again["tooltip"])
 
-    def test_codex_ignores_malformed_state(self):
-        state = self.root / "state" / "waybar"
-        state.mkdir(parents=True)
-        (state / "codex.json").write_text('{"costs":{')
-        self.assertIn("no credentials", self.payload("codex")["tooltip"])
-        json.loads((state / "codex.json").read_text())
-
-    def test_codex_counts_resumed_sessions(self):
-        home = self.root / "codex"
-        now = datetime.now()
-        then = now - timedelta(days=40)
-        new = "01a1e399-0000-7000-8000-000000000001"
-        old = "01a1e399-0000-7000-8000-000000000002"
-        files = {}
-        for sid, start in ((new, now), (old, then)):
-            directory = home / "sessions" / start.strftime("%Y/%m/%d")
-            directory.mkdir(parents=True)
-            files[sid] = directory / f"rollout-{start:%Y-%m-%dT%H-%M-%S}-{sid}.jsonl"
-            # The turn context has no effort, which must not shift the cost.
-            files[sid].write_text(
-                json.dumps(
-                    {"type": "turn_context", "payload": {"model": "gpt-test"}},
-                    separators=(",", ":"),
-                )
-                + "\n"
-            )
-        # A base64url payload, which plain base64 decoding rejects.
-        for n in range(64):
-            raw = json.dumps({"exp": 9999999999, "pad": "?" * n + ">"}).encode()
-            payload = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-            if "-" in payload or "_" in payload:
-                break
-        (home / "auth.json").write_text(
-            json.dumps(
-                {"tokens": {"access_token": f"h.{payload}.s", "account_id": "a"}}
-            )
-        )
-        # The old session cost $1 when the month started and spent $2 since.
-        month = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m")
-        state = self.root / "state" / "waybar"
-        state.mkdir(parents=True)
-        (state / "codex.json").write_text(
-            json.dumps(
-                {
-                    "month": month,
-                    "fetched": 0,
-                    "updated": 0,
-                    "wait": 300,
-                    "error": "",
-                    "costs": {old: 1000000},
-                    "base": {old: 1000000},
-                }
-            )
-        )
-        self.command(
-            "curl",
-            f"""cat >/dev/null
-cat <<'JSON'
-{{"threads":[{{"thread_id":"{new}","native_usage_usd_micros":5000000}},
-{{"thread_id":"{old}","native_usage_usd_micros":3000000}}]}}
-JSON
-printf 200""",
-        )
-        data = self.payload(
-            "codex",
-            f"""exec 3<"{files[new]}"
-pgrep() {{ echo "$$"; }}
-emit""",
-        )
-        # $7 of $300 this month.
-        self.assertRegex(data["text"], r" 2% / ")
-        tooltip = re.sub("<[^>]*>", "", data["tooltip"])
-        self.assertIn("$7 of $300", tooltip)
-        self.assertRegex(tooltip, r"gpt-test +\$5")
-
-    def codex_share(self, spent, today, month=None):
-        """Render the panel on local date today with spent micros in month."""
-        month = month or today[:7]
-        self.codex_login()
-        sid = "01a1e399-0000-7000-8000-000000000001"
-        self.codex_state(
-            month=month, costs={sid: spent}, fetched=int(time.time()), updated=1
-        )
-        return self.payload(
-            "codex",
-            f"""printf() {{
-	if [ "$1" = -v ] && [ "$3" = '%(%F)T' ]; then
-		builtin printf -v "$2" %s {today}
-	elif [ "$1" = -v ] && [ "$3" = '%(%Y-%m)T' ]; then
-		builtin printf -v "$2" %s {month}
-	else
-		builtin printf "$@"
-	fi
-}}
-emit""",
-        )
-
-    def test_codex_share_accumulates_over_the_month(self):
-        # 2026-06 has 22 working days, the 15th is the 11th of them. The ten
-        # before allow $136.36, so $36.36 spent leaves $100 or 733% ahead.
-        data = self.codex_share(36363636, "2026-06-15")
-        self.assertRegex(data["text"], r"#50fa7b'>-733%</span>$")
-        tooltip = re.sub("<[^>]*>", "", data["tooltip"])
-        self.assertIn("Day 11 of 22", tooltip)
-        self.assertRegex(tooltip, r"\$13\.64 a working day +Ahead \$100")
-
-    def test_codex_share_overdrawn(self):
-        # Beyond the ten earlier shares and all of today's.
-        data = self.codex_share(170000000, "2026-06-15")
-        self.assertRegex(data["text"], r"#ff5555'>246%</span>$")
-
-    def test_codex_share_overdrawn_on_day_off(self):
-        # On a Sunday the ten days begun allow $136.36.
-        data = self.codex_share(160000000, "2026-06-14")
-        self.assertRegex(data["text"], r"#ff5555'>173%</span>$")
-        self.assertRegex(
-            re.sub("<[^>]*>", "", data["tooltip"]), r"(?m)Behind \$23\.64$"
-        )
-
-    def test_codex_share_before_the_billing_month_turns(self):
-        # Before 09:00 on July 1st the June billing month still runs, with all
-        # its 22 shares begun, so $200 spent leaves $100.
-        data = self.codex_share(200000000, "2026-07-01", "2026-06")
-        self.assertRegex(data["text"], r"#50fa7b'>-733%</span>$")
-        tooltip = re.sub("<[^>]*>", "", data["tooltip"])
-        self.assertIn("Day off", tooltip)
-        self.assertRegex(tooltip, r"(?m)Ahead \$100$")
-
-    def codex_session(self, sid, start):
-        directory = self.root / "codex" / "sessions" / start.strftime("%Y/%m/%d")
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"rollout-{start:%Y-%m-%dT%H-%M-%S}-{sid}.jsonl"
-        path.write_text("")
-        return path
-
-    def codex_login(self):
-        raw = json.dumps({"exp": 9999999999}).encode()
-        payload = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-        (self.root / "codex").mkdir(exist_ok=True)
-        (self.root / "codex" / "auth.json").write_text(
-            json.dumps(
-                {"tokens": {"access_token": f"h.{payload}.s", "account_id": "a"}}
-            )
-        )
-
-    def codex_state(self, **fields):
-        state = self.root / "state" / "waybar"
-        state.mkdir(parents=True, exist_ok=True)
-        month = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m")
-        snapshot = {
-            "month": month,
-            "fetched": 0,
-            "updated": 0,
-            "wait": 300,
-            "error": "",
-            "costs": {},
-            "base": {},
-        } | fields
-        (state / "codex.json").write_text(json.dumps(snapshot))
-        return state / "codex.json"
-
-    def test_codex_restores_error_snapshot(self):
-        sid = "01a1e399-0000-7000-8000-000000000001"
-        now = int(time.time())
-        self.codex_state(
-            fetched=now, updated=now - 60, error="offline", costs={sid: 5000000}
-        )
-        data = self.payload("codex")
-        tooltip = re.sub("<[^>]*>", "", data["tooltip"])
-        self.assertIn("$5 of $300, $295 left, 1 session", tooltip)
-        self.assertIn("offline", tooltip)
-
     def test_claude_restores_error_snapshot(self):
         state = self.runtime / "waybar"
         state.mkdir()
@@ -528,57 +350,6 @@ emit""",
         data = self.payload("claude")
         self.assertIn("25%", data["text"])
         self.assertIn("offline", data["tooltip"])
-
-    def test_codex_batches_sessions_and_skips_odd_names(self):
-        self.codex_login()
-        now = datetime.now()
-        for n in range(150):
-            self.codex_session(f"01a1e399-0000-7000-8000-{n:012d}", now)
-        stray = self.root / "codex" / "sessions" / "rollout-renamed.jsonl"
-        stray.write_text("")
-        log = self.root / "batches"
-        # Each request answers $1 for every session it asks about.
-        self.command(
-            "curl",
-            f"""body=$(cat)
-jq -c '.thread_ids | length' <<<"$body" >>"{log}"
-jq -c '{{threads: [.thread_ids[] | {{thread_id: ., native_usage_usd_micros: 1000000}}]}}' <<<"$body"
-printf 200""",
-        )
-        data = self.payload("codex")
-        self.assertEqual(log.read_text().split(), ["100", "50"])
-        self.assertIn("$150 of $300", re.sub("<[^>]*>", "", data["tooltip"]))
-
-    def test_codex_keeps_costs_the_backend_does_not_report(self):
-        self.codex_login()
-        now = datetime.now()
-        old = "01a1e399-0000-7000-8000-000000000001"
-        new = "01a1e399-0000-7000-8000-000000000002"
-        self.codex_session(old, now - timedelta(days=40))
-        self.codex_session(new, now)
-        self.codex_state(costs={old: 3000000}, base={old: 1000000})
-        # No amount for the old session and none at all for the new one.
-        self.command(
-            "curl",
-            f"""cat >/dev/null
-printf '{{"threads":[{{"thread_id":"{old}","native_usage_usd_micros":null}}]}}\\n200'""",
-        )
-        tooltip = re.sub("<[^>]*>", "", self.payload("codex")["tooltip"])
-        self.assertIn("$2 of $300, $298 left, 1 session, 1 without usage yet", tooltip)
-        self.assertNotIn("No data", tooltip)
-
-    def test_codex_offline_does_not_rewrite_state_every_sample(self):
-        self.codex_login()
-        self.codex_session("01a1e399-0000-7000-8000-000000000001", datetime.now())
-        self.command("curl", "cat >/dev/null; exit 7")
-        self.payload(
-            "codex",
-            """emit >/dev/null
-before=$(stat -c '%i:%y' "$state")
-emit >/dev/null
-emit
-[[ $(stat -c '%i:%y' "$state") == "$before" ]]""",
-        )
 
     def test_missing_credentials_do_not_rewrite_state_every_sample(self):
         self.payload(
