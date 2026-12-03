@@ -4,7 +4,30 @@
   username,
   ...
 }:
+let
+  acpPaths = "${config.services.pipewire.package}/share/alsa-card-profile/mixer/paths";
+in
 {
+  # PipeWire folds the codec's +30 dB mic boost into the input slider, so
+  # 100% means +60 dB on the ALC897 rear jack and the headset mic clips. Keep
+  # the boost at 0 dB and leave only the capture stage on the slider, so 100%
+  # is +30 dB. The include needs the common file alongside.
+  environment.etc = {
+    "alsa-card-profile/mixer/paths/analog-input-rear-mic.conf".source =
+      pkgs.runCommand "analog-input-rear-mic.conf" { }
+        ''
+          awk '
+            /^\[/ { boost = ($0 == "[Element Rear Mic Boost]") }
+            boost && /^volume = merge$/ { print "volume = zero"; done = 1; next }
+            boost && /^override-map/ { next }
+            { print }
+            END { exit !done }
+          ' ${acpPaths}/analog-input-rear-mic.conf > $out
+        '';
+    "alsa-card-profile/mixer/paths/analog-input-mic.conf.common".source =
+      "${acpPaths}/analog-input-mic.conf.common";
+  };
+
   systemd = {
     services.chrome-graceful-shutdown = {
       description = "Gracefully stop Chrome before shutdown";
