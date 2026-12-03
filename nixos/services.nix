@@ -6,24 +6,27 @@
 }:
 let
   acpPaths = "${config.services.pipewire.package}/share/alsa-card-profile/mixer/paths";
+  # Copy a mixer path with the given boost element pinned at 0 dB.
+  noBoost =
+    jack:
+    pkgs.runCommand "analog-input-${jack}-mic.conf" { } ''
+      awk -v element="[Element ${pkgs.lib.toSentenceCase jack} Mic Boost]" '
+        /^\[/ { boost = ($0 == element) }
+        boost && /^volume = merge$/ { print "volume = zero"; done = 1; next }
+        boost && /^override-map/ { next }
+        { print }
+        END { exit !done }
+      ' ${acpPaths}/analog-input-${jack}-mic.conf > $out
+    '';
 in
 {
   # PipeWire folds the codec's +30 dB mic boost into the input slider, so
-  # 100% means +60 dB on the ALC897 rear jack and the headset mic clips. Keep
+  # 100% means +60 dB on the ALC897 mic jacks and the headset mic clips. Keep
   # the boost at 0 dB and leave only the capture stage on the slider, so 100%
   # is +30 dB. The include needs the common file alongside.
   environment.etc = {
-    "alsa-card-profile/mixer/paths/analog-input-rear-mic.conf".source =
-      pkgs.runCommand "analog-input-rear-mic.conf" { }
-        ''
-          awk '
-            /^\[/ { boost = ($0 == "[Element Rear Mic Boost]") }
-            boost && /^volume = merge$/ { print "volume = zero"; done = 1; next }
-            boost && /^override-map/ { next }
-            { print }
-            END { exit !done }
-          ' ${acpPaths}/analog-input-rear-mic.conf > $out
-        '';
+    "alsa-card-profile/mixer/paths/analog-input-front-mic.conf".source = noBoost "front";
+    "alsa-card-profile/mixer/paths/analog-input-rear-mic.conf".source = noBoost "rear";
     "alsa-card-profile/mixer/paths/analog-input-mic.conf.common".source =
       "${acpPaths}/analog-input-mic.conf.common";
   };
