@@ -27,11 +27,11 @@
 [core]
     editor = nvim
     excludesfile = ~/.gitignore_global
+    pager = delta
 [help]
     autoCorrect = prompt
 [column]
     ui = never
-    branch = never
 [commit]
     verbose = true
     gpgSign = true
@@ -66,14 +66,11 @@
     showPatch = true
 [rerere]
     enabled = true
+    autoUpdate = true
 [interactive]
     diffFilter = delta --color-only --paging=never
 [pager]
     branch = false
-    diff = delta
-    log = delta
-    show = delta
-    blame = delta
 [delta]
     line-numbers = true
     navigate = true

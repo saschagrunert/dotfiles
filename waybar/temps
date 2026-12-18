@@ -4,28 +4,112 @@
 set -euo pipefail
 shopt -s nullglob
 
+# The directory of this script, also when run by name from inside it.
+here=.
+[[ $0 != */* ]] || here=${0%/*}
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=hwmon.sh
-. "$(dirname "$0")/hwmon.sh"
+. "$here/hwmon.sh"
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=tooltip.sh
-. "$(dirname "$0")/tooltip.sh"
+. "$here/tooltip.sh"
 
 # Meters and the graph span from $FLOOR to the critical temperature of each
-# sensor, so an idle machine stays green and a full meter means critical.
+# sensor, so an idle machine stays green and a full meter means critical. The
+# critical temperatures come from sysfs where the driver reports them, like
+# for the GPU and NVMe, and from these defaults otherwise, like for the CPU. A
+# sensor warns from $MARGIN degrees below, or from the warning temperature of
+# the NVMe drive.
 FLOOR=20
-CPU_CRIT=85 CPU_WARN=75
-GPU_CRIT=90 GPU_WARN=80
-NVME_CRIT=70 NVME_WARN=60
+MARGIN=10
+CPU_CRIT=85 GPU_CRIT=90 HOTSPOT_CRIT=110 NVME_CRIT=70
+# The colors of the warning and critical bar module in style.css.
+declare -A LEVEL_COLOR=([warning]="#ffb86c" [critical]="#ff5555")
 
 declare -a history=()
+# The hwmon directories of the CPU, the discrete GPU and the NVMe drive, looked
+# up again only while missing or once gone, and the fixed limits of their
+# sensors, read again only then.
+cpu_dir="" gpu_dir="" nvme_dir=""
+declare -A crit=() warn=()
 
 # Print temperature $1 as a percentage between $FLOOR and critical $2.
-scale() {
+temp_pct() {
 	local pct=$((($1 - FLOOR) * 100 / ($2 - FLOOR)))
 	((pct < 0)) && pct=0
 	((pct > 100)) && pct=100
 	echo "$pct"
+}
+
+# Print temperature file $2 of hwmon directory $1 in degrees, or nothing.
+degrees() {
+	[ -z "$1" ] || sensor_value "$1/$2" 1000
+}
+
+# Point the variable named $1 at the hwmon named $2 with file $3 while it is
+# unset, gone or reused by another device. Fails if that leaves it unchanged.
+locate() {
+	local -n dir=$1
+	local old=$dir name=""
+	[ -z "$dir" ] || read -r name 2>/dev/null <"$dir/name" || name=""
+	[ "$name" != "$2" ] || [ ! -e "$dir/$3" ] || return 1
+	dir=${ find_hwmon "$2" "$3";} || dir=""
+	[ "$dir" != "$old" ]
+}
+
+# Print the limit in file $2 of hwmon directory $1, or default $3 when it is
+# missing or implausible: up to $FLOOR + $MARGIN, or from $4 or else 151 up.
+limit() {
+	local value
+	value=${ degrees "$1" "$2";}
+	if [ -z "$value" ] || ((value <= FLOOR + MARGIN || value >= ${4:-151})); then
+		value=$3
+	fi
+	echo "$value"
+}
+
+# Set the critical and warning temperatures of each sensor.
+limits() {
+	local sensor
+	crit[cpu]=${ limit "$cpu_dir" temp1_crit "$CPU_CRIT";}
+	crit[gpu]=${ limit "$gpu_dir" temp1_crit "$GPU_CRIT";}
+	crit[hotspot]=${ limit "$gpu_dir" temp2_crit "$HOTSPOT_CRIT";}
+	crit[mem]=${ limit "$gpu_dir" temp3_crit "$GPU_CRIT";}
+	crit[nvme]=${ limit "$nvme_dir" temp1_crit "$NVME_CRIT";}
+	for sensor in "${!crit[@]}"; do
+		warn[$sensor]=$((crit[$sensor] - MARGIN))
+	done
+	warn[nvme]=${ limit "$nvme_dir" temp1_max "${warn[nvme]}" "${crit[nvme]}";}
+}
+
+# Print warning or critical for temperature $1 of sensor $2, or nothing.
+level() {
+	[ -n "$1" ] || return 0
+	if (($1 >= crit[$2])); then
+		echo critical
+	elif (($1 >= warn[$2])); then
+		echo warning
+	fi
+}
+
+# Raise the class to warning or critical for temperature $1 of sensor $2.
+check() {
+	local level
+	level=${ level "$1" "$2";}
+	if [ "$level" = critical ] || [ -z "$class" ]; then
+		class=$level
+	fi
+}
+
+# Print temperature $1 of sensor $2 with its unit, colored once it warns.
+marked() {
+	local level
+	level=${ level "$1" "$2";}
+	if [ -n "$level" ]; then
+		printf "<span color='%s'>%s</span>" "${LEVEL_COLOR[$level]}" "${ reading "$1" °C;}"
+	else
+		reading "$1" °C
+	fi
 }
 
 # Print a tooltip row with label $1, temperature $2 and critical $3.
@@ -35,33 +119,40 @@ row() {
 		return
 	fi
 	local pct
-	pct=${ scale "$2" "$3";}
+	pct=${ temp_pct "$2" "$3";}
 	printf '%s %s %s' "${ label "${ printf '%-5s' "$1";}";}" \
 		"${ printf "<span color='%s'>%3d°C</span>" "${ color "$pct";}" "$2";}" \
 		"${ meter "$pct" $((WIDTH - 12));}"
 }
 
 emit() {
-	local cpu gpu nvme ccd hotspot mem
-	cpu=${ hwmon_value k10temp temp1_input temp1_input 1000;}
-	ccd=${ hwmon_value k10temp temp3_input temp3_input 1000;}
+	local changed=""
+	locate cpu_dir k10temp temp1_input && changed=1
 	# Select the discrete GPU, the integrated one also reports temp1_input.
-	gpu=${ hwmon_value amdgpu temp1_input fan1_input 1000;}
-	hotspot=${ hwmon_value amdgpu temp2_input fan1_input 1000;}
-	mem=${ hwmon_value amdgpu temp3_input fan1_input 1000;}
-	nvme=${ hwmon_value nvme temp1_input temp1_input 1000;}
+	locate gpu_dir amdgpu fan1_input && changed=1
+	locate nvme_dir nvme temp1_input && changed=1
+	[ -z "$changed" ] || limits
+
+	local cpu gpu nvme ccd hotspot mem
+	cpu=${ degrees "$cpu_dir" temp1_input;}
+	ccd=${ degrees "$cpu_dir" temp3_input;}
+	gpu=${ degrees "$gpu_dir" temp1_input;}
+	hotspot=${ degrees "$gpu_dir" temp2_input;}
+	mem=${ degrees "$gpu_dir" temp3_input;}
+	nvme=${ degrees "$nvme_dir" temp1_input;}
+
 	if [ -n "$cpu" ]; then
-		record history "${ scale "$cpu" "$CPU_CRIT";}"
+		record history "${ temp_pct "$cpu" "${crit[cpu]}";}"
 	else
 		history=()
 	fi
 
 	local class=""
-	if [ "${cpu:-0}" -ge "$CPU_CRIT" ] || [ "${gpu:-0}" -ge "$GPU_CRIT" ] || [ "${nvme:-0}" -ge "$NVME_CRIT" ]; then
-		class="critical"
-	elif [ "${cpu:-0}" -ge "$CPU_WARN" ] || [ "${gpu:-0}" -ge "$GPU_WARN" ] || [ "${nvme:-0}" -ge "$NVME_WARN" ]; then
-		class="warning"
-	fi
+	check "$cpu" cpu
+	check "$gpu" gpu
+	check "$hotspot" hotspot
+	check "$mem" mem
+	check "$nvme" nvme
 
 	# The unit is shown once at the end to keep the module narrow.
 	local text tooltip
@@ -70,12 +161,13 @@ emit() {
 	text+=${ printf "  <span color='#8be9fd' size='large'>󰆼</span> %3s °C" "${nvme:-N/A}";}
 
 	tooltip="${ header "CPU temperature";}\n${ graph "" "${history[@]}";}\n"
-	tooltip+="${ row CPU "$cpu" "$CPU_CRIT";}\n"
-	tooltip+="${ row GPU "$gpu" "$GPU_CRIT";}\n"
-	tooltip+="${ row NVMe "$nvme" "$NVME_CRIT";}\n"
-	tooltip+="${ label CCD;} ${ reading "$ccd" °C;}  ${ label "GPU hotspot";} ${ reading "$hotspot" °C;}  ${ label VRAM;} ${ reading "$mem" °C;}"
+	tooltip+="${ row CPU "$cpu" "${crit[cpu]}";}\n"
+	tooltip+="${ row GPU "$gpu" "${crit[gpu]}";}\n"
+	tooltip+="${ row NVMe "$nvme" "${crit[nvme]}";}\n"
+	tooltip+="${ label CCD;} ${ reading "$ccd" °C;}  ${ label "GPU hotspot";} ${ marked "$hotspot" hotspot;}  ${ label VRAM;} ${ marked "$mem" mem;}"
 
 	printf '{"text": "%s", "tooltip": "%s", "class": "%s"}\n' "$text" "${ spaced "$tooltip";}" "$class"
 }
 
+limits
 run emit "${1:-}"

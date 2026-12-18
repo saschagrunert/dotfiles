@@ -1,4 +1,6 @@
 _: {
+  nixpkgs.hostPlatform = "x86_64-linux";
+
   fileSystems = {
     "/" = {
       device = "/dev/disk/by-uuid/e5214043-e0a0-44f0-8fb3-f717ba26bd0e";
@@ -37,6 +39,5 @@ _: {
   hardware = {
     bluetooth.enable = true;
     cpu.amd.updateMicrocode = true;
-    graphics.enable = true;
   };
 }

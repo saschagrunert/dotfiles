@@ -150,6 +150,9 @@ end
 return {
   {
     "stevearc/conform.nvim",
+    -- Reading a file loads conform through the check queued in init. The event
+    -- covers buffers that were never read (new files, :enew), so they format
+    -- on their first save too.
     event = "BufWritePre",
     cmd = "ConformInfo",
     init = function()

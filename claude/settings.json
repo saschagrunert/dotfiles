@@ -30,7 +30,8 @@
       "source": {
         "source": "github",
         "repo": "openshift-eng/ai-helpers"
-      }
+      },
+      "autoUpdate": false
     }
   },
   "skipDangerousModePermissionPrompt": true,

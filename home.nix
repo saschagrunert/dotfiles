@@ -1,5 +1,6 @@
 {
   config,
+  osConfig,
   pkgs,
   dotfilesPath,
   ...
@@ -45,6 +46,8 @@ in
       ".claude-enmaas/plugins".source = link "${config.home.homeDirectory}/.claude/plugins";
     };
 
+    # For GTK only. sway sets the cursor itself (sway/config), and the
+    # XCURSOR_* session variables of this module are never loaded.
     pointerCursor = {
       enable = true;
       name = "Bibata-Original-Classic";
@@ -56,9 +59,9 @@ in
 
   systemd.user.services = {
 
-    # mako is D-Bus activated, so services.mako only installs the package and
-    # the activation file. The unit is written here to start it with the
-    # session, restart it on failure and apply the hardening above.
+    # mako comes from home/packages.nix and is otherwise only D-Bus activated.
+    # The unit starts it with the session, restarts it on failure and applies
+    # the hardening above.
     mako = {
       Unit = {
         Description = "Mako notification daemon";
@@ -84,15 +87,17 @@ in
     timeouts = [
       {
         timeout = idleTimeout;
-        command = ''${pkgs.sway}/bin/swaymsg "output * power off"'';
-        resumeCommand = ''${pkgs.sway}/bin/swaymsg "output * power on"'';
+        command = ''${osConfig.programs.sway.package}/bin/swaymsg "output * power off"'';
+        resumeCommand = ''${osConfig.programs.sway.package}/bin/swaymsg "output * power on"'';
       }
     ];
   };
 
+  # Use the system man-db and its index caches instead of a second one
+  programs.man.package = null;
+
   dconf.settings = {
     "org/gnome/desktop/interface" = {
-      color-scheme = "prefer-dark";
       # gsettings-desktop-schemas defaults this to false, the GTK settings
       # portal passes it on and Chrome 144+ then disables middle-click paste
       # of the primary selection.
@@ -102,11 +107,17 @@ in
 
   gtk = {
     enable = true;
+    colorScheme = "dark";
     theme = {
       name = "Dracula";
       package = pkgs.dracula-theme;
     };
-    gtk4.theme = null;
+    gtk4 = {
+      theme = null;
+      # libadwaita warns about gtk-application-prefer-dark-theme in settings.ini;
+      # GTK 4 apps follow the dconf color-scheme set for GTK 3 instead
+      colorScheme = null;
+    };
     iconTheme = {
       name = "Papirus-Dark";
       package = pkgs.papirus-icon-theme;
@@ -133,7 +144,7 @@ in
     userDirs = {
       enable = true;
       createDirectories = true;
-      setSessionVariables = true;
+      setSessionVariables = false;
       desktop = "$HOME";
       documents = "$HOME/documents";
       download = "$HOME/downloads";
@@ -142,9 +153,7 @@ in
       publicShare = "$HOME";
       templates = "$HOME";
       videos = "$HOME";
-      extraConfig = {
-        PROJECTS = "$HOME";
-      };
+      projects = "$HOME";
     };
 
     configFile = {
@@ -164,7 +173,6 @@ in
       "fish/config.fish".source = dotfile "fish/config.fish";
       "fish/aliases.fish".source = dotfile "fish/aliases.fish";
       "fish/functions".source = dotfile "fish/functions";
-      "fish/themes".source = dotfile "fish/themes";
     };
   };
 }

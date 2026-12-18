@@ -42,6 +42,8 @@
     delta
     gh
     jira-cli-go
+    # The system kubernetes package has no shell completions
+    kubectl
     lazygit
     tree-sitter
 
@@ -71,19 +73,17 @@
 
     # Virtualization front-ends. These run as the user, the daemons and the
     # container tooling stay in nixos/packages.nix.
-    # libguestfs is marked broken (stuck on fuse2). Vagrant only puts it on
-    # PATH for virt-sysprep in `vagrant package`, so the rest keeps working.
-    # Drop the override once libguestfs builds again.
-    (vagrant.override { libguestfs = emptyDirectory; })
+    vagrant
     virt-manager
 
     # Cloud
     cosign
     google-cloud-sdk
 
-    # Code quality & linting. Also used by conform.nvim and nvim-lint, which
-    # resolve them from PATH. The Makefile targets deliberately fetch their own
-    # copies through the flake, so CI does not depend on this list.
+    # Code quality & linting. conform.nvim and nvim-lint resolve nixfmt,
+    # shfmt, statix, stylua and yamllint from PATH, bashls runs shellcheck.
+    # The Makefile targets deliberately fetch their own copies through the
+    # flake, so CI does not depend on this list.
     deadnix
     nixfmt
     shellcheck

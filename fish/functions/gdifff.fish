@@ -1,4 +1,3 @@
-# List changed files against default branch
-function gdifff
+function gdifff -d "List files changed against the default branch"
     git diff --name-only (gdr)/(gldb)...
 end

@@ -1,11 +1,12 @@
 # Installed as /etc/codex/config.toml, the system layer below
 # ~/.codex/config.toml. Codex writes project trust and its own state to the
-# user file, which stays out of the repository.
+# user file, which stays out of the repository. Picking a model with /model in
+# the TUI also writes it there, and the user file then overrides this one.
 
 # Same no-prompt posture as claude/settings.json (bypassPermissions)
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
-model = "gpt-6.1-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 
 [tui]

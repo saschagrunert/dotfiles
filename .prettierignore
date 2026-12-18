@@ -1,5 +1,1 @@
-*.fish
-*.lua
-*.nix
-flake.lock
 nvim/lazy-lock.json

@@ -14,7 +14,7 @@ stashed_symbol="󰆓 "
 
 # One status call provides every counter. --no-optional-locks keeps this from
 # taking index.lock while a git command runs in the pane.
-status=$(git --no-optional-locks status --porcelain=v2 --branch --show-stash --untracked-files=all --ignore-submodules=dirty 2>/dev/null) || exit 0
+status=$(git --no-optional-locks status --porcelain=v2 --branch --show-stash --untracked-files=normal --ignore-submodules=dirty 2>/dev/null) || exit 0
 
 head="" oid="" ahead=0 behind=0 stashed=0 modified=0 staged=0 untracked=0
 while IFS= read -r line; do

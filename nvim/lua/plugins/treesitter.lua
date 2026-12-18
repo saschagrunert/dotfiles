@@ -35,6 +35,19 @@ local wanted_parsers = {
   "yaml",
 }
 
+local MAX_FILE_SIZE = 1024 * 1024 -- larger files get no treesitter highlighting or folding
+
+-- Filetypes where treesitter indents better than the runtime indent scripts.
+-- It is worse for c, sh, yaml, toml and rust. In python, o after a return
+-- in a block goes to column 0.
+local ts_indent = {
+  javascript = true,
+  javascriptreact = true,
+  nix = true,
+  typescript = true,
+  typescriptreact = true,
+}
+
 -- Install parsers from `wanted_parsers` that are not installed yet.
 -- nvim-treesitter (main branch) needs the tree-sitter CLI to build parsers.
 local function install_missing_parsers()
@@ -60,7 +73,8 @@ return {
   {
     "nvim-treesitter/nvim-treesitter",
     build = ":TSUpdate",
-    event = { "BufReadPost", "BufNewFile" },
+    -- The main branch does not support lazy-loading
+    lazy = false,
     dependencies = { "nvim-treesitter/nvim-treesitter-textobjects" },
     config = function()
       require("nvim-treesitter").setup({})
@@ -110,17 +124,26 @@ return {
 
       vim.api.nvim_create_autocmd("FileType", {
         group = ts_group,
-        callback = function()
-          pcall(vim.treesitter.start)
+        callback = function(args)
+          local buf = args.buf
+          -- Parsing huge buffers makes editing lag. The limit matches format on
+          -- save, but counts the buffer's bytes, not the file's size on disk.
+          if vim.api.nvim_buf_get_offset(buf, vim.api.nvim_buf_line_count(buf)) > MAX_FILE_SIZE then
+            -- Some runtime ftplugins (lua, markdown) start it on their own
+            pcall(vim.treesitter.stop, buf)
+            -- The global foldexpr would parse the file anyway
+            for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+              vim.wo[win][0].foldmethod = "manual"
+            end
+            return
+          end
+          if not pcall(vim.treesitter.start, buf) then
+            return
+          end
+          if ts_indent[vim.bo[buf].filetype] then
+            vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+          end
         end,
-      })
-
-      -- Make sure custom parsers are registered before an update
-      vim.api.nvim_create_autocmd("User", {
-        group = ts_group,
-        pattern = "TSUpdate",
-        once = true,
-        callback = install_missing_parsers,
       })
 
       install_missing_parsers()

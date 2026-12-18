@@ -230,14 +230,24 @@ escape() {
 	S=$1 awk "$CLEAN_NAME"' BEGIN { print escape(ENVIRON["S"]) }'
 }
 
+# Wait $1 seconds without forking sleep every time, like waybar/shared does.
+# read times out on a pipe that never gets data, opened once by process
+# substitution. Holding both of its ends keeps read from seeing its end. A
+# descriptor number from the environment would not be open here.
+unset PAUSE_FD
+pause() {
+	[ -n "${PAUSE_FD:-}" ] || exec {PAUSE_FD}<> <(:)
+	read -r -t "$1" -u "$PAUSE_FD" _ || true
+}
+
 # Call function $1 after a short first sample and then every $INTERVAL
 # seconds, or once if $2 is --once.
 run() {
-	sleep 1
+	pause 1
 	"$1"
 	[ "${2:-}" = "--once" ] && return
 	while true; do
-		sleep "$INTERVAL"
+		pause "$INTERVAL"
 		"$1"
 	done
 }

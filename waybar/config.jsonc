@@ -2,8 +2,9 @@
   "layer": "top",
   "position": "top",
   // Machine-specific: one bar on the main monitor, showing the workspaces and
-  // focused window of all monitors. There is no bar while DP-1 is disconnected.
-  "output": "DP-1",
+  // focused window of all monitors. There is no bar while that monitor (sway's
+  // $out1) is disconnected.
+  "output": "Samsung Electric Company Odyssey G70F HNBL400027",
   "modules-left": ["sway/workspaces", "sway/mode", "sway/window"],
   "modules-right": [
     "group/hardware",
@@ -70,16 +71,15 @@
     },
     "modules": ["clock#time", "idle_inhibitor", "custom/dnd"],
   },
-  // Temperatures and power run continuously like the tooltip scripts below,
-  // the fans only show current values and run every 5 seconds.
+  // Temperatures, power and fans run continuously like the tooltip scripts
+  // below.
   "custom/temps": {
     "exec": "~/.config/waybar/shared temps",
     "return-type": "json",
   },
   "custom/fans": {
-    "exec": "~/.config/waybar/fans",
+    "exec": "~/.config/waybar/shared fans",
     "return-type": "json",
-    "interval": 5,
   },
   "custom/power": {
     "exec": "~/.config/waybar/shared power",
@@ -132,12 +132,13 @@
     "on-scroll-up": "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SOURCE@ 5%+",
     "on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 5%-",
   },
-  // The signal refreshes the module right after a click. The interval stays,
-  // an interval of 0 together with a signal broke all tooltips before.
+  // The signal refreshes the module right after a click, which is the only
+  // place the mode changes, so the interval is long. It stays, an interval of
+  // 0 together with a signal broke all tooltips before.
   "custom/dnd": {
     "exec": "~/.config/waybar/dnd",
     "return-type": "json",
-    "interval": 5,
+    "interval": 60,
     "signal": 8,
     "on-click": "makoctl mode -t do-not-disturb && pkill -RTMIN+8 waybar",
     "on-click-right": "makoctl dismiss -a",

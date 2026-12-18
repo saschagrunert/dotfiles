@@ -1,4 +1,7 @@
-*.old
-.gdb_history
+__pycache__/
+.ruff_cache/
+nvim/spell/*.spl
 result
 *.hm-backup
+# Written by the fish __auto_envrc hook when entering the fixture project
+tests/fixtures/project/.envrc

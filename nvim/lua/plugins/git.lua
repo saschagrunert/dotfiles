@@ -6,11 +6,34 @@ return {
     keys = {
       { "<leader>gs", "<cmd>Neogit<cr>", desc = "Git status" },
       { "<leader>gc", "<cmd>Neogit commit<cr>", desc = "Git commit" },
-      { "<leader>gd", "<cmd>Neogit diff<cr>", desc = "Git diff" },
       { "<leader>gl", "<cmd>Neogit pull<cr>", desc = "Git pull" },
       { "<leader>gp", "<cmd>Neogit push<cr>", desc = "Git push" },
       { "<leader>gf", "<cmd>Neogit fetch<cr>", desc = "Git fetch" },
-      { "<leader>go", "<cmd>Neogit pull --rebase<cr>", desc = "Git pull rebase" },
+      {
+        "<leader>go",
+        function()
+          -- :Neogit pull ignores --rebase, and neogit.action() runs the pull
+          -- outside an async context, so refresh the repo state and pull here.
+          local git = require("neogit.lib.git")
+          if not git.cli.is_inside_worktree(vim.uv.cwd()) then
+            vim.notify("The current working directory is not a git repository", vim.log.levels.ERROR)
+            return
+          end
+          local a = require("neogit.lib.async")
+          git.repo:dispatch_refresh({
+            source = "pull_rebase",
+            callback = a.void(function()
+              require("neogit.popups.pull.actions").from_upstream({
+                -- Fresh table per call, the action appends to it
+                get_arguments = function()
+                  return { "--rebase" }
+                end,
+              })
+            end),
+          })
+        end,
+        desc = "Git pull rebase",
+      },
     },
     opts = {
       integrations = { fzf_lua = true },
@@ -56,6 +79,7 @@ return {
         map("n", "<leader>gh", gs.stage_hunk, { desc = "Stage hunk" })
         map("n", "<leader>gu", gs.reset_hunk, { desc = "Reset hunk" })
         map("n", "<leader>gb", gs.blame, { desc = "Git blame" })
+        map("n", "<leader>gd", gs.diffthis, { desc = "Git diff" })
         map({ "o", "x" }, "ih", ":<C-U>Gitsigns select_hunk<CR>", { desc = "Inner hunk" })
         map({ "o", "x" }, "ah", ":<C-U>Gitsigns select_hunk<CR>", { desc = "Outer hunk" })
       end,

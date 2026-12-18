@@ -4,16 +4,18 @@
 set -euo pipefail
 shopt -s nullglob
 
+# The directory of this script, also when run by name from inside it.
+here=.
+[[ $0 != */* ]] || here=${0%/*}
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=tooltip.sh
-. "$(dirname "$0")/tooltip.sh"
+. "$here/tooltip.sh"
 
 TOP=8
 # Two columns of core meters, each with a label like "#16 100% ", fill the
 # width.
 METER=$(((WIDTH - 3) / 2 - 9))
 
-ncpu=$(nproc)
 declare -a history=()
 
 # Fill cpu_total and cpu_idle with the jiffies of every line in /proc/stat,
@@ -32,9 +34,12 @@ sample_stat() {
 
 # Print "pid tid:starttime ticks core name" separated by tabs for every thread,
 # where core is the one the thread last ran on. The name sits in parentheses
-# and may contain anything, so the fields are split after the last closing one.
-# The files are read with getline, since awk aborts on a file argument that
-# vanishes, which happens all the time with exiting threads.
+# and may contain anything, so the fields are split after the last closing one,
+# which splitting at closing parentheses finds faster than a loop or a regular
+# expression. Only the main thread, whose id is the process id, names the
+# process, the others leave the name empty. The files are read with getline,
+# since awk aborts on a file argument that vanishes, which happens all the time
+# with exiting threads.
 sample_threads() {
 	awk -v OFS='\t' "$CLEAN_NAME"'
 	BEGIN {
@@ -42,11 +47,11 @@ sample_threads() {
 			if ((getline line <ARGV[a]) <= 0) continue
 			close(ARGV[a])
 			split(ARGV[a], path, "/")
-			lp = index(line, "("); rp = 0
-			for (i = length(line); i > 0; i--) if (substr(line, i, 1) == ")") { rp = i; break }
-			name = clean(substr(line, lp + 1, rp - lp - 1))
-			split(substr(line, rp + 2), f, " ")
-			print path[3], substr(line, 1, lp - 2) ":" f[20], f[12] + f[13], f[37], name
+			lp = index(line, "("); tid = substr(line, 1, lp - 2)
+			n = split(line, parts, ")"); rp = length(line) - length(parts[n])
+			name = tid == path[3] ? clean(substr(line, lp + 1, rp - lp - 1)) : ""
+			split(parts[n], f, " ")
+			print path[3], tid ":" f[20], f[12] + f[13], f[37], name
 		}
 	}' /proc/[0-9]*/task/[0-9]*/stat
 }
@@ -57,6 +62,9 @@ emit() {
 	local prev_threads=$threads
 	sample_stat
 	threads=$(sample_threads)
+	# The online cores, which nproc would limit to OMP_NUM_THREADS or the
+	# affinity of this script.
+	local ncpu=$((${#cpu_total[@]} - 1))
 
 	local -a usage=()
 	local i dt di

@@ -1,5 +1,7 @@
 [files]
-extend-exclude = ["nvim/lazy-lock.json"]
+# Check dotfiles such as .github and .editorconfig too
+ignore-hidden = false
+extend-exclude = [".git", "nvim/lazy-lock.json"]
 
 [default]
 # The vim-abolish table in nvim/lua/plugins/editing.lua is misspelled on purpose
@@ -8,3 +10,5 @@ extend-ignore-re = ["(?s)-- typos: off.*?-- typos: on"]
 [default.extend-words]
 crypted = "crypted"
 grup = "grup"
+# The :enew command in vim
+enew = "enew"

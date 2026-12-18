@@ -35,7 +35,6 @@ abbr -a glgg git log --graph --max-count=10
 abbr -a glgga git log --graph --decorate --all
 abbr -a glo git log --oneline --decorate --color
 abbr -a glog git log --oneline --decorate --color --graph
-abbr -a glr git pull --rebase
 abbr -a gm git merge
 abbr -a gmn git merge --no-ff
 abbr -a gp git push

@@ -21,7 +21,8 @@ user=$(failed --user)
 
 count=$(printf '%s\n%s\n' "$system" "$user" | grep -c . || true)
 
-# Empty text hides the module.
+# Empty text hides the module, so it only shows with failed units and needs no
+# class to look alarming.
 if [ "$count" -eq 0 ]; then
 	echo '{"text": ""}'
 	exit 0
@@ -34,15 +35,18 @@ WIDTH=80
 
 # Print the last $LINES journal lines of unit $2 as tooltip rows, $1 is an
 # optional journalctl scope flag such as --user. Log lines may contain
-# anything, so control characters are dropped and the rest is escaped for JSON
-# and Pango markup, after shortening to $WIDTH characters so no escape is cut.
+# anything, so tabs become spaces, other control characters are dropped and the
+# rest is escaped for JSON and Pango markup, after shortening to $WIDTH
+# characters so no escape is cut.
 # systemd starts its own messages with the unit name, which the row above
-# already shows.
+# already shows. It comes from the environment, since awk -v would turn the
+# \x2d style escapes of unit names into the characters they stand for.
 logs() {
 	{ journalctl ${1:+"$1"} -u "$2" -n "$LINES" -o cat --no-pager 2>/dev/null || true; } |
-		awk -v width="$WIDTH" -v unit="$2" '{
+		UNIT=$2 awk -v width="$WIDTH" '{
+			unit = ENVIRON["UNIT"]
 			if (index($0, unit ": ") == 1) $0 = substr($0, length(unit) + 3)
-			gsub(/[[:cntrl:]]/, "")
+			gsub(/\t/, " "); gsub(/[[:cntrl:]]/, "")
 			if (length($0) > width) $0 = substr($0, 1, width - 1) "…"
 			gsub(/\\/, "\\\\\\\\"); gsub(/"/, "\\\"")
 			gsub(/&/, "\\&amp;"); gsub(/</, "\\&lt;"); gsub(/>/, "\\&gt;")
@@ -66,4 +70,4 @@ tooltip+="\\n\\nClick to clear"
 
 text="<span color='#ff5555' size='large'>󰀦</span> $count failed"
 
-printf '{"text": "%s", "tooltip": "%s", "class": "failed"}\n' "$text" "$tooltip"
+printf '{"text": "%s", "tooltip": "%s"}\n' "$text" "$tooltip"

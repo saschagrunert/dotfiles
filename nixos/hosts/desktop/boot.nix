@@ -22,31 +22,18 @@
         };
       };
     };
-    kernel = {
-      sysctl = {
-        "net.ipv4.conf.all.forwarding" = 1;
-        "net.ipv4.conf.default.forwarding" = 1;
-        "net.ipv6.conf.all.forwarding" = 1;
-        "net.ipv6.conf.default.forwarding" = 1;
-        "net.ipv4.ip_unprivileged_port_start" = 80;
-        "vm.swappiness" = 10;
-        "vm.vfs_cache_pressure" = 50;
-        "net.bridge.bridge-nf-call-iptables" = 1;
-        "net.bridge.bridge-nf-call-ip6tables" = 1;
-        "fs.inotify.max_user_watches" = 524288;
-        "fs.inotify.max_user_instances" = 1024;
-        "net.core.default_qdisc" = "fq";
-        "net.ipv4.tcp_congestion_control" = "bbr";
-      };
+    kernel.sysctl = {
+      "vm.swappiness" = 10;
+      "vm.vfs_cache_pressure" = 50;
     };
     kernelModules = [
-      "br_netfilter"
       "kvm-amd"
       # Motherboard fan and voltage sensors (Nuvoton NCT6799D)
       "nct6775"
     ];
     tmp.useTmpfs = true;
-    tmp.tmpfsSize = "50%";
+    # Compressed cache in front of the swap partition
+    zswap.enable = true;
     loader = {
       timeout = 6;
       efi.canTouchEfiVariables = true;

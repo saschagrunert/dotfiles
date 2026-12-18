@@ -7,7 +7,6 @@ return {
         settings = {
           Lua = {
             workspace = { checkThirdParty = false },
-            telemetry = { enable = false },
           },
         },
       })
@@ -73,8 +72,6 @@ return {
           local map = function(mode, lhs, rhs, desc)
             vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc })
           end
-          map("n", "gD", vim.lsp.buf.type_definition, "Type definition")
-          map("n", "<leader>e", vim.diagnostic.open_float, "Diagnostics float")
           map("n", "<leader>ih", function()
             vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled({ bufnr = bufnr }), { bufnr = bufnr })
           end, "Toggle inlay hints")

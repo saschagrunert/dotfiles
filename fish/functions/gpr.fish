@@ -1,5 +1,4 @@
-# Fetch and checkout GitHub PR
-function gpr
+function gpr -d "Fetch and check out a GitHub pull request"
     test (count $argv) -eq 2 || begin
         echo "Usage: gpr <remote> <pr-number>" >&2
         return 1
@@ -23,3 +22,6 @@ function gpr
         git checkout -B $branch FETCH_HEAD
     end
 end
+
+complete -c gpr -f
+complete -c gpr -n '__fish_is_nth_token 1' -a '(git remote 2>/dev/null)'
