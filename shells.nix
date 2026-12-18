@@ -5,11 +5,9 @@
   llvmVersion,
 }:
 {
-  default = pkgs.mkShell {
-    nativeBuildInputs = [
-      pkgs."llvmPackages_${llvmVersion}".clang
-      pkgs.pkg-config
-    ];
+  # The clang stdenv, so $CC and cc on PATH are the same compiler
+  default = (pkgs.mkShell.override { stdenv = pkgs."llvmPackages_${llvmVersion}".stdenv; }) {
+    nativeBuildInputs = [ pkgs.pkg-config ];
     buildInputs = [
       pkgs.glibc
       pkgs.glibc.static

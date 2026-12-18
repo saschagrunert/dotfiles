@@ -55,7 +55,29 @@ return {
       end
     end,
   },
-  { "tpope/vim-eunuch", cmd = { "Remove", "Rename", "Mkdir", "Move", "Chmod", "SudoWrite", "SudoEdit", "Wall" } },
+  {
+    "tpope/vim-eunuch",
+    -- Loaded with files so its autocmds can chmod +x files that get a shebang
+    event = { "BufReadPost", "BufNewFile" },
+    cmd = {
+      "Cfind",
+      "Chmod",
+      "Clocate",
+      "Copy",
+      "Delete",
+      "Duplicate",
+      "Lfind",
+      "Llocate",
+      "Mkdir",
+      "Move",
+      "Remove",
+      "Rename",
+      "SudoEdit",
+      "SudoWrite",
+      "Unlink",
+      "Wall",
+    },
+  },
   { "tommcdo/vim-exchange", keys = { "cx", { "X", mode = "v" } } },
   {
     "tpope/vim-speeddating",

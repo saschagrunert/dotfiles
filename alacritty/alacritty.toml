@@ -4,10 +4,6 @@ import = ["~/.config/alacritty/dracula.toml"]
 [env]
 TERM = "alacritty"
 
-[cursor.style]
-shape = "Block"
-blinking = "Off"
-
 [font]
 size = 10.0
 
@@ -22,7 +18,6 @@ hide_when_typing = true
 history = 50000
 
 [selection]
-save_to_clipboard = false
 semantic_escape_chars = ",│`|:\"' ()[]{}<>"
 
 [[hints.enabled]]

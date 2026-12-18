@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,14 +23,23 @@ class StatusTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.scripts = self.root / "waybar"
         shutil.copytree(ROOT / "waybar", self.scripts)
+        # Skip the waits between samples, like the sleep stub below does for
+        # commands. test_pause_waits_without_sleep covers the real one.
+        with (self.scripts / "tooltip.sh").open("a") as tooltip:
+            tooltip.write("\npause() { :; }\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        # Output read past the last line of each running process.
+        self.pending = {}
         self.runtime = self.root / "runtime"
         self.runtime.mkdir()
         self.cache = self.root / "cache"
         self.credentials = self.root / "credentials"
         self.hwmon = self.root / "hwmon"
         self.hwmon.mkdir()
+        self.net = self.root / "net"
+        self.net.mkdir()
+        self.wireless = self.root / "wireless"
         self.env = os.environ | {
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "XDG_RUNTIME_DIR": str(self.runtime),
@@ -38,6 +48,8 @@ class StatusTests(unittest.TestCase):
             "XDG_STATE_HOME": str(self.root / "state"),
             "HWMON_ROOT": str(self.hwmon),
             "RAPL_ROOT": str(self.root / "rapl"),
+            "NET_ROOT": str(self.net),
+            "WIRELESS_STATS": str(self.wireless),
             "NIX_UPDATES_FLAKE": str(self.root),
             "NIX_UPDATES_HOST": "test",
             "NIX_UPDATES_TIMEOUT": "1",
@@ -58,7 +70,8 @@ class StatusTests(unittest.TestCase):
     def run_script(self, name, scenario=None, args=("--once",)):
         path = self.scripts / name
         if scenario is not None:
-            source = path.read_text()
+            # Start from the original, so scenarios do not pile up.
+            source = (ROOT / "waybar" / name).read_text()
             source = source.removesuffix('run emit "${1:-}"\n')
             path.write_text(source + "\n" + scenario + "\n")
         return subprocess.run(
@@ -543,6 +556,596 @@ wait
                             pass
                     process.stdout.close()
                     process.stderr.close()
+
+    def read_line(self, process, timeout):
+        """Read one line of a running process within timeout seconds."""
+        buffer = self.pending.get(process.pid, b"")
+        deadline = time.monotonic() + timeout
+        while b"\n" not in buffer:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
+                self.fail("No line from the process in time")
+            chunk = os.read(process.stdout.fileno(), 4096)
+            if not chunk:
+                self.fail("The process closed its output")
+            buffer += chunk
+        line, buffer = buffer.split(b"\n", 1)
+        self.pending[process.pid] = buffer
+        return line.decode()
+
+    def start(self, *args):
+        process = subprocess.Popen(
+            ["bash", *map(str, args)],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+        def stop():
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            process.stdout.close()
+
+        self.addCleanup(stop)
+        return process
+
+    @staticmethod
+    def kill_group(group):
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    @staticmethod
+    def gone(pid):
+        """Whether process pid has exited, as a zombie or reaped."""
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except FileNotFoundError:
+            return True
+        return stat.rsplit(")", 1)[1].split()[0] == "Z"
+
+    def wait_gone(self, pid, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.gone(pid):
+                return
+            time.sleep(0.01)
+        self.fail(f"Process {pid} is still running")
+
+    def test_shared_follower_takes_over(self):
+        (self.bin / "sleep").unlink()
+        producer = self.scripts / "fixture"
+        producer.write_text(
+            """#!/usr/bin/env bash
+n=0
+while true; do
+    n=$((n + 1))
+    printf '{"text":"%s %s"}\\n' "$$" "$n"
+    sleep 0.2
+done
+"""
+        )
+        producer.chmod(0o755)
+        leader = self.start(self.scripts / "shared", "fixture")
+        first = json.loads(self.read_line(leader, 5))["text"].split()[0]
+        follower = self.start(self.scripts / "shared", "fixture")
+        # The follower shows what the leader's producer publishes.
+        self.assertEqual(
+            json.loads(self.read_line(follower, 5))["text"].split()[0], first
+        )
+        os.killpg(leader.pid, signal.SIGTERM)
+        leader.wait(timeout=5)
+        self.wait_gone(int(first))
+        # It takes the lock within its five second poll and runs its own.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            owner = json.loads(self.read_line(follower, 10))["text"].split()[0]
+            if owner != first:
+                break
+        else:
+            self.fail("The follower did not take over")
+        self.assertTrue(Path(f"/proc/{owner}").exists())
+
+    def test_pause_waits_without_sleep(self):
+        self.command("sleep", 'touch "$XDG_RUNTIME_DIR/slept"')
+        started = time.monotonic()
+        subprocess.run(
+            [
+                "bash",
+                "-c",
+                '. "$1"; pause 0.2; pause 0.2; pause 0.2',
+                "-",
+                ROOT / "waybar/tooltip.sh",
+            ],
+            env=self.env,
+            check=True,
+            timeout=10,
+        )
+        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertFalse((self.runtime / "slept").exists())
+
+    def test_proc_scripts_emit_json(self):
+        # These need nothing but /proc and /sys, so they work without sensors.
+        for name in ("cpu", "memory", "disk"):
+            with self.subTest(name=name):
+                data = self.payload(name)
+                self.assertIn("%", data["text"])
+                self.assertIn(data["class"], ("", "warning", "critical"))
+                self.assertIn(
+                    "Processes" if name != "disk" else "Filesystems", data["tooltip"]
+                )
+
+    def test_scripts_run_by_name_from_their_directory(self):
+        for name in ("cpu", "memory", "disk", "temps", "fans", "power", "gpu"):
+            with self.subTest(name=name):
+                out = subprocess.run(
+                    ["bash", name, "--once"],
+                    cwd=self.scripts,
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                ).stdout
+                self.assertIsInstance(json.loads(out)["text"], str)
+
+    def test_cpu_escapes_process_names(self):
+        busy = subprocess.Popen(
+            [
+                "bash",
+                "-c",
+                """printf 'x"y\\\\z<&>\\001t' >/proc/self/comm; while :; do :; done""",
+            ]
+        )
+        self.addCleanup(busy.wait)
+        self.addCleanup(busy.kill)
+        deadline = time.monotonic() + 5
+        while Path(f"/proc/{busy.pid}/comm").read_bytes() != b'x"y\\z<&>\x01t\n':
+            self.assertLess(time.monotonic(), deadline, "comm was not set")
+            time.sleep(0.01)
+        data = self.payload(
+            "cpu",
+            """read -r -t 1 <> <(:) || true
+emit""",
+        )
+        self.assertRegex(data["tooltip"], rf"\b{busy.pid}\b.*xyz&lt;&amp;&gt;t")
+
+    def test_failed_unit_logs_are_escaped(self):
+        self.command(
+            "systemctl",
+            """[[ $* == *--user* ]] || echo 'bad\\x2dunit.service loaded failed failed Bad'""",
+        )
+        self.command(
+            "journalctl",
+            r"""printf '%s\n' 'bad\x2dunit.service: Main process exited' \
+    $'say "hi" \\ <b>&amp;</b>\ttab\x01end'""",
+        )
+        data = json.loads(self.run_script("failed-units", args=()))
+        self.assertEqual(data["text"].split("</span>")[1], " 1 failed")
+        self.assertNotIn("class", data)
+        self.assertIn("System: bad\\x2dunit.service", data["tooltip"])
+        self.assertIn(">Main process exited<", data["tooltip"])
+        self.assertIn(
+            '>say "hi" \\ &lt;b&gt;&amp;amp;&lt;/b&gt; tabend<', data["tooltip"]
+        )
+
+    def test_update_check_stops_with_its_caller(self):
+        # nix takes a moment to stop, which the script has to wait for.
+        self.command(
+            "nix",
+            """echo "$$" >"$XDG_RUNTIME_DIR/nix.pid"
+exec 3<> <(:)
+trap 'read -r -t 0.5 -u 3 _ || true; exit 1' TERM
+read -r -t 30 -u 3 _ || true""",
+        )
+        self.env["NIX_UPDATES_TIMEOUT"] = "60"
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signal=sig.name):
+                pidfile = self.runtime / "nix.pid"
+                pidfile.unlink(missing_ok=True)
+                process = self.start(self.scripts / "nix-updates", "--force")
+                deadline = time.monotonic() + 5
+                while not pidfile.exists() or not pidfile.read_text().strip():
+                    self.assertLess(time.monotonic(), deadline, "nix did not start")
+                    time.sleep(0.01)
+                nix = int(pidfile.read_text())
+                # timeout's own group, so a failure leaves nothing behind.
+                group = os.getpgid(nix)
+                self.addCleanup(self.kill_group, group)
+                # Only the script itself is signaled, not its process group.
+                process.send_signal(sig)
+                process.wait(timeout=10)
+                if sig == signal.SIGTERM:
+                    # The trap waits for nix, the parent-death signal alone
+                    # would only be on its way, and the result file is gone.
+                    self.assertTrue(self.gone(nix), "nix outlived the update check")
+                    self.assertEqual(process.returncode, 1)
+                    self.assertEqual(
+                        list((self.cache / "waybar").glob("nix-updates.??????")), []
+                    )
+                self.wait_gone(nix)
+
+    def budget(self, reset, now, pct=30):
+        """Run budget in Europe/Berlin, with UTC times like 2026-10-29T22:30."""
+
+        def epoch(text):
+            return int(datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp())
+
+        # A POSIX rule for Europe/Berlin, which needs no time zone database.
+        self.env["TZ"] = "CET-1CEST,M3.5.0,M10.5.0/3"
+        out = self.run_script(
+            "claude",
+            f"""budget {pct} {epoch(reset)} {epoch(now)}
+echo "$days $dayno $used ${{day:--}} $balance\"""",
+        )
+        return tuple(out.split())
+
+    def test_claude_budget_shares_the_week(self):
+        # The week resets on Thursday at 23:30 local time, around the end of
+        # daylight saving time on Sunday, October 25th. The walk back from
+        # noon keeps the last reset on Thursday, an hour more than seven days
+        # earlier in UTC.
+        reset = "2026-10-29T22:30"
+        for now, expected in {
+            # The evening of the last reset counts as the first working day.
+            "2026-10-22T21:45": ("5", "1", "150", "150", "0"),
+            "2026-10-23T10:00": ("5", "1", "150", "150", "0"),
+            # Days off overdraw what the working days before left.
+            "2026-10-24T10:00": ("5", "0", "50", "-", "-50"),
+            "2026-10-25T11:00": ("5", "0", "50", "-", "-50"),
+            "2026-10-26T08:00": ("5", "2", "50", "50", "0"),
+            # The last day is ahead by the shares the week did not use.
+            "2026-10-29T21:00": ("5", "5", "-250", "0", "250"),
+        }.items():
+            with self.subTest(now=now):
+                self.assertEqual(self.budget(reset, now), expected)
+
+    def test_claude_budget_across_daylight_saving_start(self):
+        # The week resets on Friday at 00:30 local time, and daylight saving
+        # time starts on Sunday, March 29th. Walking back whole days from the
+        # reset would end on the Thursday before 23:30 and count six working
+        # days.
+        reset = "2026-04-02T22:30"
+        for now, expected in {
+            # The day of the last reset shares the first day's share.
+            "2026-03-27T11:00": ("5", "1", "150", "150", "0"),
+            "2026-03-29T10:00": ("5", "0", "150", "-", "-150"),
+            "2026-03-30T07:00": ("5", "1", "150", "150", "0"),
+            "2026-04-02T10:00": ("5", "4", "-150", "0", "150"),
+            "2026-04-02T22:15": ("5", "5", "-250", "0", "250"),
+        }.items():
+            with self.subTest(now=now):
+                self.assertEqual(self.budget(reset, now), expected)
+
+    def test_claude_budget_starting_on_a_day_off(self):
+        # A week resetting on Saturday leaves its evening as a day off.
+        reset = "2026-12-19T12:00"
+        self.assertEqual(
+            self.budget(reset, "2026-12-12T20:00"), ("5", "0", "150", "-", "-150")
+        )
+        self.assertEqual(
+            self.budget(reset, "2026-12-14T09:00"), ("5", "1", "150", "150", "0")
+        )
+
+    def test_temperature_limits_come_from_sysfs(self):
+        gpu = self.gpu_fixture()
+        nvme = self.hwmon / "hwmon1"
+        nvme.mkdir()
+        (nvme / "name").write_text("nvme\n")
+
+        def temps(**values):
+            for path, value in values.items():
+                directory, name = path.split("_", 1)
+                target = (gpu if directory == "gpu" else nvme) / name
+                if value is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    target.write_text(f"{value}\n")
+            return self.payload("temps").get("class")
+
+        # Crit is 110 for the edge and hotspot and 108 for VRAM.
+        self.assertEqual(
+            temps(
+                gpu_temp1_input=60000,
+                gpu_temp1_crit=110000,
+                gpu_temp2_input=95000,
+                gpu_temp2_crit=110000,
+                gpu_temp3_input=80000,
+                gpu_temp3_crit=108000,
+                nvme_temp1_input=40000,
+                nvme_temp1_crit=79850,
+            ),
+            "",
+        )
+        # The hotspot and VRAM count, ten degrees below crit is a warning.
+        self.assertEqual(temps(gpu_temp2_input=100000), "warning")
+        self.assertEqual(
+            temps(gpu_temp2_input=60000, gpu_temp3_input=108000), "critical"
+        )
+        # An edge of 95 was critical with the fixed 90, but not against 110.
+        self.assertEqual(temps(gpu_temp3_input=60000, gpu_temp1_input=95000), "")
+        self.assertEqual(
+            temps(gpu_temp1_input=40000, nvme_temp1_input=72000), "warning"
+        )
+        # Without crit in sysfs, or an implausible one, the defaults apply.
+        self.assertEqual(temps(nvme_temp1_crit=None), "critical")
+        self.assertEqual(temps(nvme_temp1_crit=0, nvme_temp1_input=65000), "warning")
+        self.assertEqual(
+            temps(gpu_temp1_crit=-273150, gpu_temp1_input=91000), "critical"
+        )
+
+    def test_temperature_warnings(self):
+        gpu = self.gpu_fixture()
+        nvme = self.hwmon / "hwmon1"
+        nvme.mkdir()
+        for path, value in {
+            gpu / "temp1_input": 50000,
+            gpu / "temp2_input": 95000,
+            gpu / "temp3_input": 60000,
+            gpu / "temp3_crit": 100000,
+            nvme / "name": "nvme",
+            nvme / "temp1_input": 73000,
+            nvme / "temp1_crit": 79850,
+            nvme / "temp1_max": 74850,
+        }.items():
+            path.write_text(f"{value}\n")
+
+        def last_row(data):
+            return data["tooltip"].removesuffix("</span>").rsplit("\n", 1)[1]
+
+        # Without crit in sysfs the hotspot takes the junction limit, so 95 is
+        # fine, and NVMe drives warn from their own warning temperature.
+        data = self.payload("temps")
+        self.assertEqual(data["class"], "")
+        plain = re.sub("<[^>]*>", "", last_row(data))
+        self.assertEqual(plain, "CCD N/A  GPU hotspot 95°C  VRAM 60°C")
+        (nvme / "temp1_input").write_text("74000\n")
+        self.assertEqual(self.payload("temps")["class"], "warning")
+        (nvme / "temp1_input").write_text("40000\n")
+        # A hotspot or VRAM raising the class shows in its color.
+        (gpu / "temp2_input").write_text("100000\n")
+        data = self.payload("temps")
+        self.assertEqual(data["class"], "warning")
+        self.assertIn("<span color='#ffb86c'>100°C</span>", last_row(data))
+        (gpu / "temp3_input").write_text("100000\n")
+        data = self.payload("temps")
+        self.assertEqual(data["class"], "critical")
+        self.assertIn("<span color='#ff5555'>100°C</span>", last_row(data))
+        self.assertEqual(
+            re.sub("<[^>]*>", "", last_row(data)),
+            "CCD N/A  GPU hotspot 100°C  VRAM 100°C",
+        )
+
+    def test_temperature_limits_are_read_once(self):
+        gpu = self.gpu_fixture()
+        for name, value in {"temp1_input": 90000, "temp1_crit": 110000}.items():
+            (gpu / name).write_text(f"{value}\n")
+        out = self.run_script(
+            "temps",
+            """emit
+echo 90000 >"$HWMON_ROOT/hwmon0/temp1_crit"
+emit
+mv "$HWMON_ROOT/hwmon0" "$HWMON_ROOT/hwmon1"
+emit""",
+        )
+        self.assertEqual(
+            [json.loads(line)["class"] for line in out.splitlines()],
+            ["", "", "critical"],
+        )
+
+    def test_temperatures_follow_reused_hwmon_numbers(self):
+        gpu = self.gpu_fixture()
+        (gpu / "temp1_input").write_text("55000\n")
+        nvme = self.hwmon / "hwmon1"
+        nvme.mkdir()
+        (nvme / "name").write_text("nvme\n")
+        (nvme / "temp1_input").write_text("85000\n")
+        # The drivers reload and register their hwmons in the other order.
+        out = self.run_script(
+            "temps",
+            """emit
+mv "$HWMON_ROOT/hwmon0" "$HWMON_ROOT/swap"
+mv "$HWMON_ROOT/hwmon1" "$HWMON_ROOT/hwmon0"
+mv "$HWMON_ROOT/swap" "$HWMON_ROOT/hwmon1"
+emit""",
+        )
+        texts = [
+            re.sub(r"<[^>]*>", "", json.loads(line)["text"]).split()
+            for line in out.splitlines()
+        ]
+        self.assertEqual(texts[0], texts[1])
+        self.assertEqual(texts[0][3], "55")
+
+    def network_steps(self, scenario, settle=0):
+        """Run the network scenario, in which step marks the nmcli log and
+        emits, and return the log and the output of each step. VPNs are
+        looked up on every sample for settle seconds after interfaces change."""
+        log = self.runtime / "nmcli"
+        lines = self.run_script(
+            "network",
+            f"""NM_SETTLE={settle}
+default_route() {{ echo 'test0 192.0.2.1'; }}
+counters() {{ new_rx=1000; new_tx=2000; }}
+step() {{ echo "$1" >>"$XDG_RUNTIME_DIR/nmcli"; emit; }}
+"""
+            + scenario,
+        ).splitlines()
+        return log.read_text().split(), [json.loads(line) for line in lines]
+
+    def test_network_caches_vpns_until_interfaces_change(self):
+        self.command("nmcli", 'echo "$4" >>"$XDG_RUNTIME_DIR/nmcli"; exit 1')
+        # A tunnel that tunnels() finds, with an address from ip.
+        self.command(
+            "ip",
+            """[[ $* == *tun0* ]] || exit 1
+echo '9: tun0    inet 10.8.0.2/24 scope global tun0'""",
+        )
+        tun = self.net / "tun0"
+        log, out = self.network_steps(
+            f"""step first
+step cached
+mkdir {tun}
+printf '0x1001\\n' >{tun}/tun_flags
+printf 'unknown\\n' >{tun}/operstate
+step connected
+step cached
+rm -r {tun}
+step disconnected
+vpn_time=$((EPOCHSECONDS - NM_CACHE))
+step expired""",
+        )
+        self.assertEqual(
+            log,
+            [
+                *("first", "connection", "cached", "connected", "connection"),
+                *("cached", "disconnected", "connection", "expired", "connection"),
+            ],
+        )
+        for data, vpn in zip(out, (False, False, True, True, False, False)):
+            self.assertEqual("10.8.0.2/24" in data["tooltip"], vpn)
+            self.assertEqual("󰌾" in data["text"], vpn)
+
+    def test_network_rechecks_vpns_while_a_tunnel_settles(self):
+        self.command("nmcli", 'echo "$4" >>"$XDG_RUNTIME_DIR/nmcli"; exit 1')
+        # The tunnel gets its address only after it appeared.
+        self.command(
+            "ip",
+            """[[ $* == *tun0* ]] && [ -e "$XDG_RUNTIME_DIR/address" ] || exit 1
+echo '9: tun0    inet 10.8.0.2/24 scope global tun0'""",
+        )
+        tun = self.net / "tun0"
+        log, out = self.network_steps(
+            f"""step first
+mkdir {tun}
+printf '0x1001\\n' >{tun}/tun_flags
+printf 'unknown\\n' >{tun}/operstate
+step appeared
+touch "$XDG_RUNTIME_DIR/address"
+step activated
+vpn_settle=$((EPOCHSECONDS - NM_SETTLE))
+step settled""",
+            settle=15,
+        )
+        self.assertEqual(
+            log,
+            [
+                *("first", "connection", "appeared", "connection"),
+                *("activated", "connection", "settled"),
+            ],
+        )
+        self.assertEqual(
+            ["󰌾" in data["text"] for data in out], [False, False, True, True]
+        )
+
+    def wireless_level(self, dbm):
+        """Write the wireless statistics of test0 with signal level dbm."""
+        self.wireless.write_text(
+            "Inter-| sta-|   Quality        |   Discarded packets"
+            "               | Missed | WE\n"
+            " face | tus | link level noise |  nwid  crypt   frag  retry   misc"
+            " | beacon | 22\n"
+            f" test0: 0000   50.  {dbm}.  -256        0      0      0      0"
+            "      0        0\n"
+        )
+
+    def test_network_caches_wifi_until_carrier_changes(self):
+        test0 = self.net / "test0"
+        (test0 / "wireless").mkdir(parents=True)
+        (test0 / "carrier_changes").write_text("2\n")
+        # The SSID comes from a file, and nmcli fails without it.
+        self.command(
+            "nmcli",
+            r"""echo "$4" >>"$XDG_RUNTIME_DIR/nmcli"
+[ "$4" = device ] && [ -f "$XDG_RUNTIME_DIR/ssid" ] || exit 1
+printf '*:%s:AA\:BB\:CC\:DD\:EE\:FF:36:5180 MHz:866 Mbit/s:80\n' "$(<"$XDG_RUNTIME_DIR/ssid")" """,
+        )
+        (self.runtime / "ssid").write_text("net1\n")
+        self.wireless_level(-60)
+        changes = test0 / "carrier_changes"
+        ssid = self.runtime / "ssid"
+        log, out = self.network_steps(
+            f"""step first
+printf '%s\\n' 'Inter-|' ' face |' ' test0: 0000   90.  -30.  -256' >"$WIRELESS_STATS"
+step signal
+echo net2 >{ssid}
+step cached
+echo 4 >{changes}
+step reconnect
+rm {ssid}
+echo 6 >{changes}
+step failed
+step retry
+echo net3 >{ssid}
+step recovered
+: >"$WIRELESS_STATS"
+step fallback
+wifi_time=$((EPOCHSECONDS - NM_CACHE))
+step expired""",
+        )
+        self.assertEqual(
+            log,
+            [
+                *("first", "device", "connection", "signal", "cached"),
+                *("reconnect", "device", "failed", "device", "retry", "device"),
+                *("recovered", "device", "fallback", "expired", "device"),
+            ],
+        )
+        plain = [re.sub("<[^>]*>", "", data["tooltip"]) for data in out]
+        # The signal comes from the kernel every sample, like NetworkManager
+        # computes it from dBm, and from NetworkManager without it.
+        for data, rows, (ssid, strength, icon) in zip(
+            out,
+            plain,
+            (
+                ("net1", 60, "󰤢"),
+                ("net1", 90, "󰤥"),
+                ("net1", 90, "󰤥"),
+                ("net2", 90, "󰤥"),
+                ("", 90, "󰤥"),
+                ("", 90, "󰤥"),
+                ("net3", 90, "󰤥"),
+                ("net3", 80, "󰤥"),
+                ("net3", 80, "󰤥"),
+            ),
+        ):
+            self.assertIn(f"SSID {ssid}  Signal {strength}%\n", rows)
+            self.assertIn(icon, data["text"])
+
+    def test_wifi_signal_follows_networkmanager_scale(self):
+        out = self.run_script(
+            "network",
+            """for level in -95 -90 -61 -20 -10; do
+    printf ' test0: 0000   50.  %s.  -256\\n' "$level" >"$WIRELESS_STATS"
+    signal=x
+    link_signal test0
+    echo "$signal"
+done
+printf ' test0: 0000   50   200   0\\n' >"$WIRELESS_STATS"
+! link_signal test0
+! link_signal other0""",
+        )
+        self.assertEqual(out.split(), ["30", "30", "59", "100", "100"])
+
+    def test_wifi_details_are_escaped(self):
+        self.command(
+            "nmcli",
+            r"""printf '%s\n' ' :other:00\:00\:00\:00\:00\:01:1:2412 MHz:54 Mbit/s:20' \
+    '*:my\:net<&>"x:AA\:BB\:CC\:DD\:EE\:FF:36:5180 MHz:866 Mbit/s:80'""",
+        )
+        out = self.run_script(
+            "network",
+            """wifi_details test0
+printf '%s\\n%s\\n%s' "$wifi_signal" "$wifi_ssid" "$wifi_rows\"""",
+        )
+        signal, ssid, rows = out.split("\n", 2)
+        self.assertEqual(signal, "80")
+        self.assertEqual(ssid, "my:net&lt;&amp;&gt;x")
+        plain = re.sub("<[^>]*>", "", rows)
+        self.assertIn("Channel 36 (5180 MHz)  Rate 866 Mbit/s", plain)
+        self.assertIn("BSSID AA:BB:CC:DD:EE:FF", plain)
 
 
 if __name__ == "__main__":

@@ -111,7 +111,9 @@ for ft, cmd in pairs(ft_runners) do
     callback = function()
       vim.keymap.set("n", "<leader>R", function()
         vim.cmd("write")
-        vim.cmd("!" .. cmd .. " " .. vim.fn.shellescape(vim.fn.expand("%")))
+        -- Second shellescape() argument keeps :! from expanding %, # and !.
+        -- The full path keeps a name like -x.py from being read as an option.
+        vim.cmd("!" .. cmd .. " " .. vim.fn.shellescape(vim.fn.expand("%:p"), true))
       end, { buffer = 0, silent = true, desc = "Run file with " .. cmd })
     end,
   })
@@ -121,10 +123,10 @@ autocmd("FileType", {
   pattern = "c",
   callback = function()
     vim.keymap.set("n", "<leader>R", function()
-      local file = vim.fn.shellescape(vim.fn.expand("%"))
-      local base = vim.fn.shellescape(vim.fn.expand("%:r"))
+      local file = vim.fn.shellescape(vim.fn.expand("%:p"), true)
+      local bin = vim.fn.shellescape(vim.fn.expand("%:p:r"), true)
       vim.cmd("write")
-      vim.cmd("!cc -o " .. base .. " -Wall -std=c99 " .. file .. " && ./" .. base)
+      vim.cmd("!cc -o " .. bin .. " -Wall -std=c99 " .. file .. " && " .. bin)
     end, { buffer = 0, silent = true, desc = "Compile and run with cc" })
   end,
 })

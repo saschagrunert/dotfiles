@@ -15,7 +15,7 @@ if [ "${1:-}" = "--force" ]; then
 	force=1
 fi
 
-flake=${NIX_UPDATES_FLAKE:-$HOME/.dotfiles}
+flake=${NIX_UPDATES_FLAKE:-${DOTFILES:-$HOME/.dotfiles}}
 host=${NIX_UPDATES_HOST:-$(hostname)}
 max_age=${NIX_UPDATES_MAX_AGE:-21600}
 cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/waybar
@@ -23,6 +23,9 @@ cache=$cache_dir/nix-updates.json
 failure=$cache_dir/nix-updates-error.json
 deadline=${NIX_UPDATES_TIMEOUT:-600}
 icon="<span color='#8be9fd' size='large'>󰚰</span>"
+# The directory of this script, also when run by name from inside it.
+here=.
+[[ $0 != */* ]] || here=${0%/*}
 
 mkdir -p "$cache_dir"
 
@@ -83,8 +86,17 @@ if [ "${1:-}" != --refresh ]; then
 	fi
 	result=$(mktemp "$cache_dir/nix-updates.XXXXXX")
 	trap 'rm -f "$result"' EXIT
-	rc=0
-	timeout --kill-after=5 "$deadline" "$0" --refresh >"$result" 9>&- || rc=$?
+	# timeout runs in its own process group, which a signal to this one, like
+	# from a bar reload, misses. Stop it explicitly and wait for it, which its
+	# --kill-after bounds, so no second check starts while it still runs. The
+	# parent-death signal covers this script receiving SIGKILL.
+	rc=0 child=""
+	trap '[ -z "$child" ] || { kill "$child" 2>/dev/null || true; wait "$child" || true; }; exit 1' TERM HUP INT
+	setpriv --pdeathsig TERM timeout --kill-after=5 "$deadline" "$here/${0##*/}" --refresh >"$result" 9>&- &
+	child=$!
+	wait "$child" || rc=$?
+	child=""
+	trap - TERM HUP INT
 	if [ "$rc" -eq 0 ] && jq -e 'type == "object" and (.text | type == "string")' "$result" >/dev/null; then
 		mv -f "$result" "$cache"
 		rm -f "$failure"
@@ -150,4 +162,4 @@ fi
 # The program lives next to this script, so `make updates-test` can run it
 # against fixtures without evaluating anything.
 jq -cn --argjson old "$old" --argjson new "$new" --arg icon "$icon" \
-	-f "$(dirname "$0")/nix-updates.jq"
+	-f "$here/nix-updates.jq"

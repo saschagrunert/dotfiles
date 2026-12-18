@@ -58,31 +58,17 @@ function M.resize_window(dir)
   end
 end
 
--- Toggle quickfix/location list
-function M.toggle_list(bufname, pfx)
-  local buflist = vim.fn.execute("silent! ls!")
-  for _, line in ipairs(vim.split(buflist, "\n")) do
-    if line:find(bufname) then
-      local bufnum = tonumber(line:match("(%d+)"))
-      if bufnum and #vim.fn.win_findbuf(bufnum) > 0 then
-        vim.cmd(pfx .. "close")
-        return
-      end
-    end
+-- Toggle the quickfix list (pfx "c") or the current window's location list (pfx "l")
+function M.toggle_list(pfx)
+  local info = pfx == "l" and vim.fn.getloclist(0, { winid = 0 }) or vim.fn.getqflist({ winid = 0 })
+  if info.winid ~= 0 then
+    vim.cmd(pfx .. "close")
+    return
   end
   local ok, err = pcall(vim.cmd, pfx .. "open")
   if not ok then
     vim.notify(err, vim.log.levels.WARN)
   end
-end
-
--- Visual search (makes * and # work in visual mode)
-function M.visual_search(cmdtype)
-  local temp = vim.fn.getreg("s")
-  vim.cmd('normal! gv"sy')
-  local pattern = "\\V" .. vim.fn.escape(vim.fn.getreg("s"), cmdtype .. "\\"):gsub("\n", "\\n")
-  vim.fn.setreg("/", pattern)
-  vim.fn.setreg("s", temp)
 end
 
 -- Close all buffers except current

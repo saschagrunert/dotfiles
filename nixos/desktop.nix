@@ -1,20 +1,13 @@
-{ pkgs, ... }:
+{ pkgs, dotfilesPath, ... }:
 {
-  environment.variables = {
+  # Session variables also reach D-Bus activated apps and user units
+  environment.sessionVariables = {
     QT_QPA_PLATFORM = "wayland;xcb";
     QT_WAYLAND_DISABLE_WINDOWDECORATION = "1";
     NIXOS_OZONE_WL = "1";
+    BROWSER = "google-chrome-stable";
+    DOTFILES = dotfilesPath;
   };
-
-  services.udev.extraRules = ''
-    SUBSYSTEM=="powercap", KERNEL=="intel-rapl:0|amd_rapl:0", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chmod a+r /sys/class/powercap/%k/energy_uj"
-
-    # The second HID interface of the Turtle Beach VelocityOne Flight yoke fails
-    # once polled, and usbhid then resets the whole device about every second
-    # until nothing has it open. Any program opening its event node starts that,
-    # for example Chrome when a page calls navigator.getGamepads().
-    ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTRS{idVendor}=="10f5", ATTRS{idProduct}=="7001", ATTR{bInterfaceNumber}=="01", ATTR{authorized}="0"
-  '';
 
   programs.sway = {
     enable = true;
@@ -24,7 +17,7 @@
     ];
   };
 
-  programs.dconf.enable = true;
+  xdg.portal.wlr.settings.screencast.max_fps = 30;
 
   systemd.user.services.polkit-gnome-agent = {
     description = "polkit-gnome-authentication-agent-1";

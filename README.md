@@ -2,7 +2,7 @@
 
 ## My dotfiles, crafted with ❤️
 
-This repository is a [NixOS flake](https://nixos.wiki/wiki/Flakes) that manages
+This repository is a [NixOS flake](https://wiki.nixos.org/wiki/Flakes) that manages
 both the system configuration and user environment via
 [home-manager](https://github.com/nix-community/home-manager).
 
@@ -46,13 +46,16 @@ shells.nix                     # Dev shells (base + per-project)
 home.nix                       # Home-manager user config
 Makefile                       # Build, lint, test
 .editorconfig                  # Indentation, shared by shfmt and prettier
+.github/
+├── dependabot.yml             # Weekly GitHub Actions updates
+└── workflows/test.yml         # CI: one job per make test target, plus make build
 alacritty/                     # Terminal emulator config
 bat/                           # Syntax highlighting config
 btop/                          # System monitor config
 clang/                         # Clang-format config
 claude/                        # Claude Code settings and instructions
 codex/                         # Codex system config, instructions shared with claude/
-fish/                          # Shell config, functions, theme
+fish/                          # Shell config and functions
 fuzzel/                        # Application launcher config
 git/                           # gitconfig, gitignore
 home/
@@ -63,8 +66,14 @@ nvim/                          # Neovim config (lazy.nvim plugins)
 rustfmt/                       # Rust formatter config
 sway/
 ├── chrome-apps                # Starts the Chrome apps once the browser runs
-└── config                     # Sway compositor config
-tmux/                          # Terminal multiplexer config
+├── config                     # Sway compositor config
+└── mouse                      # Sets up the mouse DPI, buttons and LEDs via ratbagd
+tests/
+├── fixtures/project/          # Minimal project for make devshell-test
+└── test_status.py             # Status script tests, run by make status-test
+tmux/
+├── scripts/                   # Status line helpers (path, git status, IP), copy-both
+└── tmux.conf                  # Terminal multiplexer config
 wallpaper/                     # Desktop wallpapers
 yazi/                          # File manager config and theme
 waybar/
@@ -129,8 +138,9 @@ Change the `[user]` and `[sendemail]` sections in `git/gitconfig` to your own
 name, email, GPG signing key and mail server first.
 
 `codex/config.toml` is installed as `/etc/codex/config.toml`, the system layer
-below `~/.codex/config.toml`. Codex keeps project trust and its own state in
-the user file, outside the repository. Unlike the symlinked configs, edits to
+below `~/.codex/config.toml`. Codex keeps project trust in the user file,
+outside the repository, and also writes the model chosen with `/model` there,
+which then overrides the system file. Unlike the symlinked configs, edits to
 the system file take effect after `make switch`.
 
 ## Rebuilding
@@ -144,20 +154,26 @@ After editing any configuration file, rebuild with:
 To validate the configuration locally:
 
 ```fish
-> make test        # all lint and format checks, see `make help`
+> make test        # all lint checks and tests, see `make help`
 > make check       # verify symlinks and required commands on a switched system
 > make smoke       # run the waybar status scripts and validate their JSON
-> make status-test # test status script failures and recovery with fixtures
-> make nvim-test   # test editor commands without plugins
 > make lint        # nixfmt, statix, deadnix
 ```
+
+`make test` runs the linters and format checks, `nix flake check`
+(`check-nix`), and the tests: status script recovery with fixtures
+(`status-test`), editor config and commands without plugins (`nvim-test`),
+the pending updates logic (`updates-test`), the sway config loaded headlessly
+(`sway-lint`), the workflows with actionlint and zizmor (`actions-lint`) and
+the project dev shell evaluated against a fixture (`devshell-test`).
+`matrix-check` fails when the CI matrix and the `make test` targets differ.
+`make nvim-tools` checks locally that the editor's language servers,
+formatters and linters are installed; it is not part of `make test`.
 
 `make test` does not build anything. Use `make build` to check that the
 configuration still builds, or `make switch` to apply it. CI runs every `make
 test` target plus `make build`, so a package that stopped building on
 nixpkgs-unstable fails in a pull request instead of at switch time.
-
-Or use the `up` function which also updates Rust and collects garbage.
 
 ## Updating
 
@@ -167,6 +183,10 @@ To update flake inputs (nixpkgs, home-manager) to their latest versions:
 > nix flake update --flake ~/.dotfiles
 > make switch
 ```
+
+The `up` fish function does both, then collects garbage and updates Rust. On
+`main` it first pulls, and after the switch commits the changed `flake.lock`
+as "Update nixpkgs" and pushes it.
 
 The waybar `custom/nix-updates` module shows how many packages an update would
 upgrade. Its tooltip shows the last successful check time; a stale result or
@@ -189,12 +209,17 @@ The flake provides two dev shells via `shells.nix`:
   [direnv](https://direnv.net) with a per-project `.envrc`:
 
 ```bash
+watch_file nix/derivation.nix nix/overlay.nix ~/.dotfiles/shells.nix
 use flake ~/.dotfiles#project --impure
 ```
 
-When entering the project directory, direnv automatically activates the shell
-with the correct dependencies. The `--impure` flag is required because the
-shell reads `$PWD` to locate the project's nix files at evaluation time.
+Entering a project directory that has both files and no `.envrc` writes one
+(see `fish/config.fish`); `watch_file` rebuilds the shell when those files
+change. It is not allowed automatically, since the shell
+runs the project's code: review it, then run `direnv allow`. From then on
+direnv activates the shell with the project's dependencies. The `--impure`
+flag is required because the shell reads `$PWD` to locate the project's nix
+files at evaluation time.
 
 ## Neovim
 

@@ -1,13 +1,4 @@
-keybinding:
-  universal:
-    prevItem: k
-    nextItem: j
-    scrollUpMain: <c-u>
-    scrollDownMain: <c-d>
-    prevBlock: h
-    nextBlock: l
 git:
-  autoFetch: true
   commit:
     signOff: true
   diffRenderers:

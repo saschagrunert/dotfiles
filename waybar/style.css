@@ -115,7 +115,8 @@ window#waybar {
   font-weight: bold;
 }
 
-#pulseaudio.muted:not(.source) {
+#pulseaudio.muted:not(.source),
+#custom-network.disconnected {
   color: #6272a4;
 }
 

@@ -1,14 +1,22 @@
 function up -d "Update system"
+    # The lock is recorded on main only, so a feature branch does not pick up
+    # the update. Pull main first, so that commit lands on the current remote.
+    set -l on_main false
+    test "$(git -C $DOTFILES branch --show-current)" = main && set on_main true
+    if $on_main
+        git -C $DOTFILES pull --ff-only || return
+    end
     nix flake update --flake $DOTFILES
     and sudo nixos-rebuild switch --flake $DOTFILES#nixos
-    # Record the lock only once it built, and only on main so a feature
-    # branch does not pick up the update. Other staged changes stay out.
-    and if test (git -C $DOTFILES branch --show-current) = main
-        and not git -C $DOTFILES diff --quiet -- flake.lock
+    or return
+    # Record the lock only once it built. Other staged changes stay out. A
+    # failed commit or push only warns, so the cleanup below still runs.
+    if $on_main; and not git -C $DOTFILES diff --quiet -- flake.lock
         git -C $DOTFILES commit -s -m "Update nixpkgs" -- flake.lock
         and git -C $DOTFILES push
+        or echo "Recording flake.lock failed, commit or push it manually" >&2
     end
-    and sudo nix-collect-garbage -d
+    sudo nix-collect-garbage -d
     and rustup update
     # The waybar indicator caches its result for hours, so refresh it here
     # instead of leaving the bar stale until its next interval.

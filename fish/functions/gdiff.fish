@@ -1,4 +1,3 @@
-# Difftool against default branch
-function gdiff
+function gdiff -d "Difftool against the default branch"
     git difftool (gdr)/(gldb)...
 end

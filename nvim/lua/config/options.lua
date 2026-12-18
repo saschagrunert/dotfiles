@@ -72,6 +72,21 @@ opt.pumheight = 15
 
 -- Spell
 opt.spelllang = "en_us"
+-- Word lists (spell/*.add) only apply once compiled to .add.spl, so rebuild stale ones
+local function mtime(path)
+  local stat = vim.uv.fs_stat(path)
+  return stat and stat.mtime.sec + stat.mtime.nsec / 1e9
+end
+local spelldir = vim.fn.stdpath("config") .. "/spell"
+if vim.uv.fs_stat(spelldir) then
+  for name in vim.fs.dir(spelldir) do
+    local add = spelldir .. "/" .. name
+    local changed = name:match("%.add$") and mtime(add)
+    if changed and changed > (mtime(add .. ".spl") or 0) then
+      pcall(vim.cmd, "silent mkspell! " .. vim.fn.fnameescape(add))
+    end
+  end
+end
 
 -- Indent after break
 opt.breakindent = true

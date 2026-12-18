@@ -9,11 +9,21 @@ set $fg         #f8f8f2
 set $purple     #bd93f9
 set $red        #ff5555
 
-# Machine-specific: output configuration (4K, left to right)
-output HDMI-A-1 resolution 3840x2160@60Hz position 0,110 scale 1.5 transform 270
-output DP-1 resolution 3840x2160@120Hz position 1440,430 scale 1.5
-output DP-2 resolution 3840x2160@120Hz position 4000,430 scale 1.5
-output HDMI-A-2 resolution 3840x2160@60Hz position 6560,0 scale 1.5 transform 90
+# swaynag in the colors above, for the exit prompt and config errors
+# Without the leading #: sway runs these through sh -c, where #282a36 would
+# start a comment
+set $nag swaynag --background 282a36 --text f8f8f2 --button-background bd93f9 --border 44475a --border-bottom 44475a
+
+# Machine-specific: output configuration (4K, left to right). Both monitor
+# pairs are the same model, so outputs are named by serial, not by connector.
+set $out0 "Samsung Electric Company LU28R55 HNMNC01064"
+set $out1 "Samsung Electric Company Odyssey G70F HNBL400027"
+set $out2 "Samsung Electric Company Odyssey G70F HNBL400011"
+set $out3 "Samsung Electric Company LU28R55 HNMNC00928"
+output $out0 resolution 3840x2160@60Hz position 0,110 scale 1.5 transform 270
+output $out1 resolution 3840x2160@120Hz position 1440,430 scale 1.5
+output $out2 resolution 3840x2160@120Hz position 4000,430 scale 1.5
+output $out3 resolution 3840x2160@60Hz position 6560,0 scale 1.5 transform 90
 
 # Wallpaper
 set $wallpaper ~/.dotfiles/wallpaper/blurred.jpg
@@ -128,10 +138,10 @@ bar {
 }
 
 # Machine-specific: workspace to output mappings
-workspace 0 output HDMI-A-1
-workspace 1 output DP-1
-workspace 2 output DP-2
-workspace 3 output HDMI-A-2
+workspace 0 output $out0
+workspace 1 output $out1
+workspace 2 output $out2
+workspace 3 output $out3
 
 # take a screenshot
 # A region binding pressed while slurp is open cancels the selection instead of
@@ -141,7 +151,8 @@ bindsym $mod+v exec pkill -x slurp || (g=$(slurp) && mkdir -p ~/downloads && gri
 bindsym $mod+Shift+v exec pkill -x slurp || (g=$(slurp) && grim -g "$g" - | wl-copy && notify-send "Screenshot copied")
 # The DPI button of the mouse sends F13, which xkb maps to XF86Tools
 bindcode 191 exec pkill -x slurp || (g=$(slurp) && grim -g "$g" - | wl-copy && notify-send "Screenshot copied")
-bindsym $mod+Ctrl+v exec mkdir -p ~/downloads && grim ~/downloads/screenshot-$(date +%Y%m%d-%H%M%S).png && notify-send "Screenshot saved"
+# Full screenshots capture only the focused output
+bindsym $mod+Ctrl+v exec mkdir -p ~/downloads && grim -o "$(swaymsg -t get_outputs | jq -r '.[] | select(.focused).name')" ~/downloads/screenshot-$(date +%Y%m%d-%H%M%S).png && notify-send "Screenshot saved"
 
 # move workspace to other output
 bindsym $mod+Ctrl+h move workspace to output left
@@ -157,19 +168,23 @@ bindsym $mod+b exec makoctl dismiss
 bindsym $mod+Shift+b exec makoctl restore
 
 # exit sway, with a confirmation so a mistyped binding does not end the session
-bindsym $mod+Shift+e exec swaynag \
-    --background $bg --text $fg --button-background $purple \
-    --border $selection --border-bottom $selection \
-    -m "Exit sway?" -B "Exit" "swaymsg exit"
+bindsym $mod+Shift+e exec $nag -m "Exit sway?" -B "Exit" "swaymsg exit"
+
+# media keys
+bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+bindsym --locked XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+bindsym --locked XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bindsym XF86AudioMicMute exec wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+
+# Fullscreen Chrome (videos, calls), including Chrome apps, keeps the screen on
+for_window [app_id="^(google-chrome|chrome-.+)$"] inhibit_idle fullscreen
 
 # floating window settings
-for_window [app_id=".*"] inhibit_idle fullscreen
-for_window [class=".*"] inhibit_idle fullscreen
 for_window [app_id="wdisplays"] floating enable, fullscreen disable
 for_window [app_id=".*blueman.*"] floating enable, fullscreen disable
 for_window [app_id="org.pulseaudio.pavucontrol"] floating enable, fullscreen disable
 for_window [app_id="nm-connection-editor"] floating enable, fullscreen disable
-for_window [app_id="piper"] floating enable, fullscreen disable
+for_window [app_id="org.freedesktop.Piper"] floating enable, fullscreen disable
 
 # assign to workspaces, Chrome windows open where they are needed
 assign [app_id="Alacritty"] workspace 2
@@ -189,7 +204,7 @@ focus_on_window_activation smart
 default_border none
 default_floating_border pixel 1
 
-swaynag_command swaynag --background $bg --text $fg --button-background $purple --border $selection --border-bottom $selection
+swaynag_command $nag
 
 #class                  border      backgr.     text        indicator   child_border
 client.focused          $purple     $purple     $bg         $purple     $purple
@@ -199,7 +214,8 @@ client.urgent           $red        $red        $bg         $red        $red
 
 include /etc/sway/config.d/*
 
-exec_always wpctl set-volume @DEFAULT_SOURCE@ 1.0
+# Start with the microphone at full volume, retrying until PipeWire is up
+exec sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 1.0 && break; sleep 1; done'
 
 # Machine-specific: mouse, configured through ratbagd
 exec ~/.config/sway/mouse

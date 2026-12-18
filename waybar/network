@@ -4,9 +4,12 @@
 set -euo pipefail
 shopt -s nullglob
 
+# The directory of this script, also when run by name from inside it.
+here=.
+[[ $0 != */* ]] || here=${0%/*}
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=tooltip.sh
-. "$(dirname "$0")/tooltip.sh"
+. "$here/tooltip.sh"
 
 DOWN="#8be9fd"
 UP="#50fa7b"
@@ -40,8 +43,8 @@ default_route() {
 # Interfaces may disappear between route lookup and either counter read.
 counters() {
 	{
-		read -r new_rx <"/sys/class/net/$1/statistics/rx_bytes" &&
-			read -r new_tx <"/sys/class/net/$1/statistics/tx_bytes"
+		read -r new_rx <"$NET/$1/statistics/rx_bytes" &&
+			read -r new_tx <"$NET/$1/statistics/tx_bytes"
 	} 2>/dev/null
 }
 
@@ -51,9 +54,23 @@ unavailable() {
 		"<span color='#6272a4' size='large'>󰤭</span> ${1:-disconnected}" "${1:-Disconnected}"
 }
 
+# Interfaces in sysfs and their wireless statistics, which tests replace.
+NET=${NET_ROOT:-/sys/class/net}
+WIRELESS=${WIRELESS_STATS:-/proc/net/wireless}
+
 # NetworkManager calls give up after this many seconds, so a hung
 # NetworkManager does not stall the bar.
 NM_TIMEOUT=2
+# The Wi-Fi details and VPNs change rarely, so they are looked up only this
+# often, and right away on a new interface, instead of every few seconds.
+# Builtin reads catch changes in between: a Wi-Fi reconnect counts carrier
+# changes, and VPNs add or remove tunnel interfaces. IPsec VPNs have none and
+# show within $NM_CACHE seconds. A new tunnel takes a moment to get its
+# address and activate, so VPNs are looked up on every sample for
+# $NM_SETTLE seconds after the interfaces change.
+NM_CACHE=30 NM_SETTLE=15
+wifi_ssid="" wifi_rows="" wifi_signal=0 wifi_time=0 wifi_key=""
+vpn="" vpn_time=0 vpn_key="" vpn_settle=0
 
 # Add the tunnel interfaces that are not down to the associative array named
 # $1, keyed by their first IPv4 address, or else their first global IPv6 one.
@@ -63,7 +80,7 @@ NM_TIMEOUT=2
 tunnels() {
 	local -n found=$1
 	local dir flags address uevent state
-	for dir in /sys/class/net/*; do
+	for dir in "$NET"/*; do
 		if [ -e "$dir/tun_flags" ]; then
 			{ read -r flags <"$dir/tun_flags"; } 2>/dev/null || continue
 			((flags & 1)) || continue
@@ -145,6 +162,39 @@ vpns() {
 	done
 }
 
+# Set wifi_ssid, wifi_rows and wifi_signal to the escaped SSID, the tooltip
+# rows below it and the signal in percent of Wi-Fi interface $1. They come from
+# the last scan of NetworkManager, which does not trigger a new one. Escaped
+# colons separate nothing. Fails without a network in use, like on a timeout.
+wifi_details() {
+	local line ssid="" bssid="" chan="" freq="" bitrate="" signal=""
+	line=$(timeout "$NM_TIMEOUT" nmcli -t -f IN-USE,SSID,BSSID,CHAN,FREQ,RATE,SIGNAL device wifi list \
+		ifname "$1" --rescan no 2>/dev/null | grep -m1 '^\*' || true)
+	line=${line//\\:/$'\x1f'}
+	IFS=: read -r _ ssid bssid chan freq bitrate signal <<<"$line"
+	wifi_ssid=${ escape "${ssid//$'\x1f'/:}";} wifi_signal=${signal:-0}
+	wifi_rows="${ label Channel;} $chan ($freq)  ${ label Rate;} $bitrate\n"
+	wifi_rows+="${ label BSSID;} ${bssid//$'\x1f'/:}\n"
+	[ -n "$line" ]
+}
+
+# Set signal to the current signal of Wi-Fi interface $1 in percent, read
+# without a fork from the wireless statistics of the kernel. NetworkManager
+# derives its percentage from dBm the same way. Fails without a dBm level.
+link_signal() {
+	local name level
+	while read -r name _ _ level _; do
+		[ "$name" = "$1:" ] || continue
+		level=${level%.}
+		[[ $level =~ ^-[0-9]+$ ]] || return 1
+		((level < -90)) && level=-90
+		((level > -20)) && level=-20
+		signal=$((level + 120))
+		return 0
+	done 2>/dev/null <"$WIRELESS"
+	return 1
+}
+
 emit() {
 	local route gateway
 	if ! route=$(default_route); then
@@ -163,7 +213,8 @@ emit() {
 	# shellcheck disable=SC2034 # The histories are used by name.
 	if [ "$route" != "$iface" ]; then
 		iface=$route rx=$new_rx tx=$new_tx time=$now down_history=() up_history=()
-		sleep 1
+		wifi_time=0 vpn_time=0
+		pause 1
 		now=${ sample_time;}
 		if ! counters "$iface"; then
 			unavailable 'Interface unavailable'
@@ -187,32 +238,33 @@ emit() {
 		| sort_by(.family != "inet") | .[0]
 		| if . == null then "-" else "\(.local)/\(.prefixlen)" end') || address="-"
 
-	# Wi-Fi details come from the last scan of NetworkManager, which does not
-	# trigger a new one. Escaped colons separate nothing.
-	local icon="󰈀" details ssid="" bssid="" chan="" freq="" bitrate="" signal=""
-	if [ -e "/sys/class/net/$iface/wireless" ]; then
-		local line
-		line=$(timeout "$NM_TIMEOUT" nmcli -t -f IN-USE,SSID,BSSID,CHAN,FREQ,RATE,SIGNAL device wifi list \
-			ifname "$iface" --rescan no 2>/dev/null | grep -m1 '^\*' || true)
-		line=${line//\\:/$'\x1f'}
-		IFS=: read -r _ ssid bssid chan freq bitrate signal <<<"$line"
-		ssid=$(escape "${ssid//$'\x1f'/:}") bssid=${bssid//$'\x1f'/:}
-		local icons=("󰤯" "󰤟" "󰤢" "󰤥" "󰤨")
-		icon=${icons[${signal:-0} * 4 / 100]}
-		details="${ label SSID;} $ssid  ${ label Signal;} <span color='${ color $((100 - ${signal:-0}));}'>${signal:-0}%</span>\n"
-		details+="${ label Channel;} $chan ($freq)  ${ label Rate;} $bitrate\n"
-		details+="${ label BSSID;} $bssid\n"
+	local icon="󰈀" details=""
+	if [ -e "$NET/$iface/wireless" ]; then
+		local changes="" signal icons=("󰤯" "󰤟" "󰤢" "󰤥" "󰤨")
+		{ read -r changes <"$NET/$iface/carrier_changes"; } 2>/dev/null || true
+		if ((EPOCHSECONDS - wifi_time >= NM_CACHE)) || [ "$changes" != "$wifi_key" ]; then
+			if wifi_details "$iface"; then
+				wifi_time=$EPOCHSECONDS wifi_key=$changes
+			fi
+		fi
+		signal=$wifi_signal
+		link_signal "$iface" || true
+		icon=${icons[signal * 4 / 100]}
+		details="${ label SSID;} $wifi_ssid  ${ label Signal;} <span color='${ color $((100 - signal));}'>$signal%</span>\n$wifi_rows"
 	else
 		local speed=""
-		{ read -r speed <"/sys/class/net/$iface/speed"; } 2>/dev/null || true
-		details=""
+		{ read -r speed <"$NET/$iface/speed"; } 2>/dev/null || true
 		[ "${speed:--1}" -gt 0 ] && details="${ label Speed;} ${speed}Mbit/s\n"
 	fi
 	details+="${ label Interface;} $iface  ${ label Address;} ${address:--}\n${ label Gateway;} $gateway"
 
 	# A lock next to the connection icon shows an active VPN.
-	local vpn text tooltip
-	vpn=${ vpns;}
+	local text tooltip names=("$NET"/*) key
+	key=${names[*]##*/}
+	[ "$key" = "$vpn_key" ] || vpn_key=$key vpn_settle=$EPOCHSECONDS vpn_time=0
+	if ((EPOCHSECONDS - vpn_time >= NM_CACHE || EPOCHSECONDS - vpn_settle < NM_SETTLE)); then
+		vpn=${ vpns;} vpn_time=$EPOCHSECONDS
+	fi
 	[ -n "$vpn" ] && icon+=" <span color='#50fa7b'>󰌾</span> "
 	text=${ printf "<span color='#8be9fd' size='large'>%s</span> <span color='#6272a4'>󰇚</span> %9s <span color='#6272a4'>󰕒</span> %9s" \
 		"$icon" "${ rate "$down";}" "${ rate "$up";}";}

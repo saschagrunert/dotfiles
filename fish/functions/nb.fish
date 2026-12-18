@@ -1,5 +1,4 @@
-# Build nix package
-function nb
+function nb -d "Build the nixpkgs package from the current directory"
     set -l PKG (basename "$PWD")
     test (count $argv) -gt 0 && set PKG $argv[1]
     string match -qr '^[a-zA-Z0-9_.+-]+$' -- $PKG || begin

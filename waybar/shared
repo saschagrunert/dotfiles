@@ -21,19 +21,23 @@ name=${1:?usage: shared <script>}
 	echo "invalid script: $name" >&2
 	exit 1
 }
-script=$(dirname "$0")/$name
+# The directory of this script, also when run by name from inside it.
+here=.
+[[ $0 != */* ]] || here=${0%/*}
+script=$here/$name
 dir=${XDG_RUNTIME_DIR:?}/waybar
 out=$dir/$name.json
 mkdir -p "$dir"
 exec 8>"$dir/$name.lock"
 
 # The script and its children must not hold the lock, or it would outlive this
-# bar. The lines are read here and not in a pipeline, whose subshell would keep
-# the lock and the file after this bar is gone, until the script prints again.
-# The script stops with this bar, and a line goes to the bar before the file,
-# so nothing replaces the file once the bar is gone. Each line replaces the
-# file in one rename, so followers never read half of one. Retry a producer
-# that exits, with a capped delay so persistent failures do not busy-loop.
+# bar, and have no use for the FIFO below. The lines are read here and not in a
+# pipeline, whose subshell would keep the lock and the file after this bar is
+# gone, until the script prints again. The script stops with this bar, and a
+# line goes to the bar before the file, so nothing replaces the file once the
+# bar is gone. Each line replaces the file in one rename, so followers never
+# read half of one. Retry a producer that exits, with a capped delay so
+# persistent failures do not busy-loop.
 produce() {
 	local line delay=1 produced
 	rm -f "$out"
@@ -45,7 +49,7 @@ produce() {
 		produced=""
 		# Parent death also stops the group when shared receives SIGKILL, which
 		# cannot run an EXIT trap. Keep the worker in Waybar's session.
-		exec 6< <(exec setpriv --pdeathsig TERM "$0" --producer "$owner" "$script" 8>&-)
+		exec 6< <(exec setpriv --pdeathsig TERM "$here/${0##*/}" --producer "$owner" "$script" 7>&- 8>&-)
 		pid=$!
 		while IFS= read -r line <&6; do
 			printf '%s\n' "$line" 2>/dev/null || exit

@@ -4,34 +4,11 @@
   username,
   ...
 }:
-let
-  acpPaths = "${config.services.pipewire.package}/share/alsa-card-profile/mixer/paths";
-  # Copy a mixer path with the given boost element pinned at 0 dB.
-  noBoost =
-    jack:
-    pkgs.runCommand "analog-input-${jack}-mic.conf" { } ''
-      awk -v element="[Element ${pkgs.lib.toSentenceCase jack} Mic Boost]" '
-        /^\[/ { boost = ($0 == element) }
-        boost && /^volume = merge$/ { print "volume = zero"; done = 1; next }
-        boost && /^override-map/ { next }
-        { print }
-        END { exit !done }
-      ' ${acpPaths}/analog-input-${jack}-mic.conf > $out
-    '';
-in
 {
-  # PipeWire folds the codec's +30 dB mic boost into the input slider, so
-  # 100% means +60 dB on the ALC897 mic jacks and the headset mic clips. Keep
-  # the boost at 0 dB and leave only the capture stage on the slider, so 100%
-  # is +30 dB. The include needs the common file alongside.
-  environment.etc = {
-    "alsa-card-profile/mixer/paths/analog-input-front-mic.conf".source = noBoost "front";
-    "alsa-card-profile/mixer/paths/analog-input-rear-mic.conf".source = noBoost "rear";
-    "alsa-card-profile/mixer/paths/analog-input-mic.conf.common".source =
-      "${acpPaths}/analog-input-mic.conf.common";
-  };
-
   systemd = {
+    # earlyoom handles low memory, oomd would watch no unit here
+    oomd.enable = false;
+
     services.chrome-graceful-shutdown = {
       description = "Gracefully stop Chrome before shutdown";
       wantedBy = [ "multi-user.target" ];
@@ -108,7 +85,6 @@ in
       };
     };
 
-    fstrim.enable = true;
     fwupd.enable = true;
 
     pipewire = {
@@ -119,38 +95,21 @@ in
         "10-disable-bluez-seat-monitoring" = {
           "wireplumber.profiles".main."monitor.bluez.seat-monitoring" = "disabled";
         };
-
-        # The flight yoke announces a mixer it does not implement. Keeping it in
-        # the graph makes wireplumber poll that mixer and the kernel log
-        # "sticky mixer values" a few times per second. It has no audio use, and
-        # dropping it also frees ALSA card 0 and keeps it out of the mixer UIs.
-        "11-ignore-velocityone-flight" = {
-          "monitor.alsa.rules" = [
-            {
-              matches = [
-                {
-                  "device.name" = "alsa_card.usb-Turtle_Beach_VelocityOne_Flight_VelocityOne_Flight-02";
-                }
-              ];
-              actions.update-props."device.disabled" = true;
-            }
-          ];
-        };
       };
     };
 
-    journald.settings.Journal = {
-      RateLimitBurst = 3000;
-      SystemMaxUse = "500M";
-    };
+    journald.settings.Journal.SystemMaxUse = "500M";
 
     openssh = {
       enable = true;
+      # Only the keys declared in users.nix
+      authorizedKeysInHomedir = false;
       settings = {
         PermitRootLogin = "no";
         PasswordAuthentication = false;
         KbdInteractiveAuthentication = false;
-        X11Forwarding = false;
+        # No TCP, agent, X11 or socket forwarding
+        DisableForwarding = true;
         # Termius on iOS does not answer the DA1 query, so fish would wait 10s
         SetEnv = "fish_features=no-query-term";
       };

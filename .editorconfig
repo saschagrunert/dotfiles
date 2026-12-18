@@ -21,7 +21,7 @@ indent_style = tab
 [tmux/scripts/*]
 indent_style = tab
 
-[sway/chrome-apps]
+[sway/{chrome-apps,mouse}]
 indent_style = tab
 
 [*.{nix,lua,toml,json,jsonc,yml,yaml,css,md}]

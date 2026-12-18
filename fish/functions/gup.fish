@@ -1,7 +1,7 @@
 # Fetch the remote, fast-forward the default branch when it is checked out,
 # sync origin, prune merged branches and their worktrees. --ff-only refuses
 # to merge a diverged default branch.
-function gup
+function gup -d "Sync the default branch and prune merged branches"
     set -l remote $argv[1]
     # A base remote is fetched even before it has any branches, which is
     # when gdr would still pick origin.
@@ -20,9 +20,9 @@ function gup
 
     # Merging into and pushing another branch, for example from a linked
     # worktree, would fast-forward it to the default branch and recreate it on
-    # origin.
+    # origin. Push to origin explicitly, the branch may track base.
     if test "$current" = $default_branch
-        git merge --ff-only $upstream && git push || return $status
+        git merge --ff-only $upstream && git push origin $default_branch || return $status
     end
 
     if test "$remote" != origin
@@ -34,6 +34,11 @@ function gup
     # its commits (rebase merges, squash merges of a single commit). A tip on
     # the first-parent line is a new branch without commits, keep it. Compare
     # against the remote branch, the local one is stale when not checked out.
+    # A branch with commits that are not on the default branch but on another
+    # branch of the remote is built on that one, for example a backport on a
+    # release branch made of cherry-picks from the default branch, keep it
+    # unless that branch merged it. Like on the default branch, a branch at a
+    # commit on the first-parent line is new, keep it.
     set -l mainline (git rev-list --first-parent $upstream)
     set -l ancestors (git for-each-ref --merged $upstream --format='%(refname:lstrip=2)' refs/heads)
 
@@ -51,8 +56,22 @@ function gup
         if contains -- $branch $ancestors
             contains -- $fields[2] $mainline && continue
         else
-            set -l cherry (git cherry $upstream $branch) || continue
-            string match -q -- '+*' $cherry && continue
+            set -l outside (git rev-list --count $branch --not --exclude=$remote/$branch --remotes=$remote --)
+            if test "$outside" = 0
+                set -l fresh 0
+                for other in (git for-each-ref --contains $branch --exclude=refs/remotes/$remote/$branch --exclude=refs/remotes/$remote/HEAD --format='%(refname)' refs/remotes/$remote)
+                    if contains -- $fields[2] (git rev-list --first-parent $other --)
+                        set fresh 1
+                        break
+                    end
+                end
+                test $fresh = 1 && continue
+            else
+                test (git rev-list --count $branch --not $upstream --exclude=$remote/$branch --remotes=$remote --) -eq (git rev-list --count $branch --not $upstream --)
+                or continue
+                set -l cherry (git cherry $upstream $branch) || continue
+                string match -q -- '+*' $cherry && continue
+            end
         end
 
         # Git refuses to remove worktrees with modified or untracked files,
@@ -66,3 +85,6 @@ function gup
     echo
     git branch
 end
+
+complete -c gup -f
+complete -c gup -n '__fish_is_nth_token 1' -a '(git remote 2>/dev/null)'

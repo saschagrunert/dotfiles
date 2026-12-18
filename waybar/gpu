@@ -4,12 +4,15 @@
 set -euo pipefail
 shopt -s nullglob
 
+# The directory of this script, also when run by name from inside it.
+here=.
+[[ $0 != */* ]] || here=${0%/*}
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=hwmon.sh
-. "$(dirname "$0")/hwmon.sh"
+. "$here/hwmon.sh"
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=tooltip.sh
-. "$(dirname "$0")/tooltip.sh"
+. "$here/tooltip.sh"
 
 TOP=8
 

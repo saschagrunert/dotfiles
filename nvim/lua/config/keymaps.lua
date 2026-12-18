@@ -67,9 +67,6 @@ map("c", "<C-g>", "<C-c>", { desc = "Abort" })
 map("c", "<C-p>", "<Up>", { desc = "Previous history" })
 map("c", "<C-n>", "<Down>", { desc = "Next history" })
 
--- Search
-map("n", "&", "<cmd>&&<cr>", { desc = "Repeat substitute with flags" })
-
 -- Visual indent (keep selection)
 map("v", "<", "<gv", { desc = "Indent left" })
 map("v", ">", ">gv", { desc = "Indent right" })
@@ -108,28 +105,17 @@ map("n", "<leader>f", function()
   require("config.commands").toggle_folding()
 end, { desc = "Toggle folding" })
 
--- Visual search
-map(
-  "x",
-  "*",
-  [[:<C-u>call v:lua.require('config.commands').visual_search('/')<CR>/<C-R>=@/<CR><CR>]],
-  { desc = "Search selection forward" }
-)
-map(
-  "x",
-  "#",
-  [[:<C-u>call v:lua.require('config.commands').visual_search('?')<CR>?<C-R>=@/<CR><CR>]],
-  { desc = "Search selection backward" }
-)
-
 -- Quickfix / location list
 map("n", "<leader>l", function()
   vim.diagnostic.setloclist({ open = false })
-  require("config.commands").toggle_list("Location List", "l")
+  require("config.commands").toggle_list("l")
 end, { silent = true, desc = "Toggle location list" })
 map("n", "<leader>q", function()
-  require("config.commands").toggle_list("Quickfix List", "c")
+  require("config.commands").toggle_list("c")
 end, { silent = true, desc = "Toggle quickfix" })
+
+-- Diagnostics from LSP servers and nvim-lint
+map("n", "<leader>e", vim.diagnostic.open_float, { desc = "Diagnostics float" })
 
 -- Jump mappings
 map("n", "]g", "]}", { desc = "Next unmatched }" })

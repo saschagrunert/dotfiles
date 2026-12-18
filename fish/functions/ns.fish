@@ -1,5 +1,4 @@
-# Run command in nix dev shell
-function ns
+function ns -d "Run a command in the dotfiles nix dev shell"
     if not set -q DOTFILES
         echo "DOTFILES not set" >&2
         return 1
@@ -11,12 +10,4 @@ function ns
     end
 end
 
-complete -c ns -f -a '(
-    set -l tokens (commandline -opc)
-    set -l subcmd (string join " " -- $tokens[2..] (commandline -ct))
-    if test -z "$subcmd"
-        complete -C ""
-    else
-        complete -C "$subcmd"
-    end
-)'
+complete -c ns -x -a '(__fish_complete_subcommand)'

@@ -14,11 +14,11 @@ reduce (["kernel", "Kernel"], ["base", "Base"], ["system", "System"], ["user", "
 | [.groups[] | select(.ups | length > 0)] as $groups
 | ([$groups[].ups | length] | add // 0) as $count
 | ([$groups[].ups[].name | length] | max // 0) as $width
-# Kernel updates get their own class, since they need a reboot.
+# Kernel updates get a class, since they need a reboot. Other updates keep the
+# plain look, the icon and count already show them.
 | if $count == 0 then {text: ""} else {
     text: "\($icon) \($count)",
     tooltip: ("<tt>" + ($groups | map("<b>\(.label)</b>\n" + (.ups
         | map("  \(.name | esc)\(" " * ($width - (.name | length) + 1))\(.from | esc) → \(.to | esc)")
-        | join("\n"))) | join("\n\n")) + "</tt>"),
-    class: (if $groups[0].key == "kernel" then "kernel" else "updates" end)
-} end
+        | join("\n"))) | join("\n\n")) + "</tt>")
+} + if $groups[0].key == "kernel" then {class: "kernel"} else {} end end
